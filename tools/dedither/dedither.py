@@ -16,7 +16,9 @@ Algorithm (per pattern type T in {checker, hstripe, vstripe}):
      of the same type (rejects isolated "x" shapes, line crossings, text).
   3. member(q): some confirmed centre lies in the 3x3 around q.
      member pixels output blend(A, B) of that centre.
-  4. hole fill: a pixel between two members of the same pair, whose colour
+  4. parity fill: pixels next to a foreign object crossing a checker area
+     join if all their in-pair neighbours have the opposite colour.
+  5. hole fill: a pixel between two members of the same pair, whose colour
      is A or B, also becomes a member (repairs gaps around 1-px outliers).
 
 Blend modes:
@@ -77,7 +79,7 @@ def find_centres(key, kind):
     return m, B
 
 
-def dedither(img5, kinds=("checker",), confirm=True, fill_holes=True):
+def dedither(img5, kinds=("checker",), confirm=True, fill_holes=True, fill_parity=True):
     """Returns (a_key, b_key, member mask). Pixels with member=True should be
     shown as blend(a, b); others unchanged."""
     key = img5[..., 0] | (img5[..., 1] << 5) | (img5[..., 2] << 10)
@@ -100,6 +102,35 @@ def dedither(img5, kinds=("checker",), confirm=True, fill_holes=True):
                 a_out[take] = _shift(key, dy, dx)[take]
                 b_out[take] = _shift(B, dy, dx)[take]
                 member |= take
+    if fill_parity:
+        # A foreign object (a 1-px line, a sprite) crossing a checker area
+        # breaks every 3x3 centre next to it, so a 1-2 px band around it stays
+        # dithered. Take a non-member pixel in if each 4-neighbour is either
+        # foreign or the OTHER colour of a neighbouring member's pair (correct
+        # checker parity), with at least two such neighbours. Solid areas next
+        # to a dithered area fail this (their neighbours have the same colour).
+        for _ in range(2):
+            nbr = [(-1, 0), (1, 0), (0, -1), (0, 1)]
+            mem_i = member.astype(np.int64)
+            cand_a = np.full_like(key, -1)
+            cand_b = np.full_like(key, -1)
+            for d in nbr:                       # pair from any member neighbour
+                m = (_shift(mem_i, *d) == 1) & (cand_a < 0)
+                cand_a[m] = _shift(a_out, *d)[m]
+                cand_b[m] = _shift(b_out, *d)[m]
+            own = (cand_a >= 0) & ((key == cand_a) | (key == cand_b))
+            other = np.where(key == cand_a, cand_b, cand_a)
+            good = np.ones_like(member)
+            count = np.zeros(key.shape, np.int64)
+            for d in nbr:
+                k = _shift(key, *d)
+                in_pair = (k == cand_a) | (k == cand_b)
+                good &= ~in_pair | (k == other)
+                count += in_pair & (k == other)
+            take = ~member & own & good & (count >= 2)
+            a_out[take] = cand_a[take]
+            b_out[take] = cand_b[take]
+            member |= take
     if fill_holes:
         # A 1-px outlier (sparkle, highlight) breaks the pattern around it and
         # leaves its unbroken neighbours un-blended. Fill a pixel whose two

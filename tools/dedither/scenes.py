@@ -89,6 +89,9 @@ def scene_outdoor():
         for x in range(8, 64):
             if (x + yv) % 6 == 0 or (x - yv) % 6 == 0:
                 img[yv, x] = c(20, 14, 8)
+    # power line: 1-px shallow diagonal (about 1:5) across the sky
+    for x in range(0, 100):
+        img[36 + x // 5, x] = c(3, 3, 6)
     # HUD
     img[136:144] = c(2, 2, 4)
     text(img, "SCORE 0123", 2, 138, c(31, 31, 31))
