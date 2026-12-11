@@ -29,6 +29,8 @@
         <File path="src/rtl/BSP/uart_packet_wrapper_rx.sv" type="file.verilog" enable="1"/>
         <File path="src/rtl/BSP/uart_packet_wrapper_tx.sv" type="file.verilog" enable="1"/>
         <File path="src/rtl/BSP/gbc_color_lut.v" type="file.verilog" enable="1"/>
+        <File path="src/rtl/BSP/pixel_enhance.v" type="file.verilog" enable="1"/>
+        <File path="src/rtl/BSP/pixel_enhance_tables.v" type="file.verilog" enable="1"/>
         <File path="src/rtl/BSP/vid_system_top.sv" type="file.verilog" enable="1"/>
         <File path="src/rtl/EMU/CORE/cheatcodes.sv" type="file.verilog" enable="1"/>
         <File path="src/rtl/EMU/CORE/dpramV.v" type="file.verilog" enable="1"/>

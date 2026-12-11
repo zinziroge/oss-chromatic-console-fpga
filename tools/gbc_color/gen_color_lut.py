@@ -4,10 +4,10 @@
 Pipeline (identical in this model and in the generated RTL):
 
   6-bit per channel input (0..62, odd values come from frame blending)
-    -> stage 1: degamma ROM      64 x 12 bit, linear light 0..4095
-    -> stage 2: 3x3 matrix       signed Q3.10 coefficients
-    -> stage 3: >>>10, clamp     0..4095
-    -> stage 4: encode ROM       4096 x 6 bit, panel code 0..63
+    -> degamma ROM      64 x 12 bit, linear light 0..4095   (in pixel_enhance)
+    -> 3x3 matrix       signed Q3.10 coefficients           (gbc_color_lut)
+    -> >>>10, clamp     0..4095
+    -> encode ROM       4096 x 6 bit, panel code 0..63
 
 Everything that makes a "look" (gamma, saturation, LCD emulation, white
 balance, brightness) is baked into the two ROMs and the matrix, so a new look
@@ -15,7 +15,8 @@ only needs this script to be re-run; the RTL structure never changes.
 
 Usage:
   python3 gen_color_lut.py --list
-  python3 gen_color_lut.py --preset balanced            # writes the RTL
+  python3 gen_color_lut.py --preset balanced   # writes gbc_color_lut.v and
+                                               # pixel_enhance_tables.v
   python3 gen_color_lut.py --preview out_dir [--image screenshot.png ...]
 """
 
@@ -160,24 +161,30 @@ def write_rtl(name, p, tables, path):
 // preset : {name}
 // params : {params}
 //
-// 6-bit RGB in -> degamma ROM -> 3x3 matrix (Q3.10) -> clamp -> encode ROM.
-// Latency: 4 clocks from (rgb_in) to (rgb_out). Fully pipelined, 1 pixel/clk.
-// Bit layout of rgb_in / rgb_out follows the panel: {{B[5:0], G[5:0], R[5:0]}}.
+// 12-bit linear RGB in (from pixel_enhance, whose degamma ROM is generated
+// from the same preset) -> 3x3 matrix (Q3.10) -> clamp -> encode ROM.
+// One encode ROM is shared by the three channels (R, G, B in successive
+// clocks), so valid_in pulses must be at least 4 clocks apart.
+// Latency: valid_out is high exactly 7 clocks after valid_in.
+// Bit layout: lin_in = {{B,G,R}} 12 bit each, rgb_out = {{B,G,R}} 6 bit each.
 // ---------------------------------------------------------------------------
 module gbc_color_lut (
     input             clk,
-    input      [17:0] rgb_in,
-    output     [17:0] rgb_out
+    input             valid_in,
+    input      [35:0] lin_in,
+    output reg        valid_out,
+    output reg [17:0] rgb_out
 );
     localparam signed [{COEF_BITS-1}:0] M00 = {c[0]}, M01 = {c[1]}, M02 = {c[2]};
     localparam signed [{COEF_BITS-1}:0] M10 = {c[3]}, M11 = {c[4]}, M12 = {c[5]};
     localparam signed [{COEF_BITS-1}:0] M20 = {c[6]}, M21 = {c[7]}, M22 = {c[8]};
 
-    // stage 1: degamma (registered ROM)
-    wire [{LIN_BITS-1}:0] lr, lg, lb;
-    gbc_color_degamma_rom u_deg_r (.clk(clk), .addr(rgb_in[5:0]),   .q(lr));
-    gbc_color_degamma_rom u_deg_g (.clk(clk), .addr(rgb_in[11:6]),  .q(lg));
-    gbc_color_degamma_rom u_deg_b (.clk(clk), .addr(rgb_in[17:12]), .q(lb));
+    reg [5:0] v;                              // v[k]: stage k+1 holds a pixel
+    always @(posedge clk) v <= {{v[4:0], valid_in}};
+
+    // stage 1: input register
+    reg [{LIN_BITS-1}:0] lr, lg, lb;
+    always @(posedge clk) if (valid_in) {{lb, lg, lr}} <= lin_in;
 
     // stage 2: 3x3 matrix in linear light
     wire signed [{LIN_BITS}:0] sr = {{1'b0, lr}};
@@ -207,28 +214,40 @@ module gbc_color_lut (
         yb <= clamp_lin(acc_b);
     end
 
-    // stage 4: encode to panel code (registered ROM)
-    wire [5:0] or_, og, ob;
-    gbc_color_encode_rom u_enc_r (.clk(clk), .addr(yr), .q(or_));
-    gbc_color_encode_rom u_enc_g (.clk(clk), .addr(yg), .q(og));
-    gbc_color_encode_rom u_enc_b (.clk(clk), .addr(yb), .q(ob));
-
-    assign rgb_out = {{ob, og, or_}};
+    // stages 4-6: one encode ROM, R then G then B
+    wire [{LIN_BITS-1}:0] addr = v[2] ? yr : v[3] ? yg : yb;
+    wire [5:0] q;
+    gbc_color_encode_rom u_enc (.clk(clk), .addr(addr), .q(q));
+    reg [5:0] o_r, o_g;
+    always @(posedge clk) begin
+        if (v[3]) o_r <= q;
+        if (v[4]) o_g <= q;
+        valid_out <= v[5];
+        if (v[5]) rgb_out <= {{q, o_g, o_r}};
+    end
 endmodule
 
 """
-    text = top + rom("gbc_color_degamma_rom", deg, 6, LIN_BITS) + \
-        rom("gbc_color_encode_rom", enc, LIN_BITS, 6)
+    text = top + rom("gbc_color_encode_rom", enc, LIN_BITS, 6)
     with open(path, "w") as f:
         f.write(text)
     # Reference vectors for the testbench: every possible 18-bit input.
     return text
 
 
+def apply_lin(lin, tables):
+    """Same as apply() but starting from 12-bit linear input (what the
+    pixel enhancer delivers)."""
+    _, coef, enc = tables
+    acc = np.einsum("ij,...j->...i", coef, lin)
+    y = np.clip(acc >> COEF_FRAC, 0, LIN_MAX)
+    return enc[y]
+
+
 def write_vectors(tables, path):
     v = np.arange(1 << 18)
     rgb6 = np.stack([v & 63, (v >> 6) & 63, (v >> 12) & 63], axis=-1)
-    out = apply(rgb6, tables)
+    out = apply_lin(tables[0][rgb6], tables)
     packed = out[:, 0] | (out[:, 1] << 6) | (out[:, 2] << 12)
     with open(path, "w") as f:
         f.write("\n".join("%05x" % x for x in packed))
@@ -327,6 +346,11 @@ def main():
         t = build_tables(p)
         write_rtl(a.preset, p, t, a.out)
         print("wrote", a.out)
+        sys.path.insert(0, os.path.join(HERE, "..", "dedither"))
+        import hwmodel
+        pe_path = os.path.join(os.path.dirname(a.out), "pixel_enhance_tables.v")
+        hwmodel.write_tables_v(pe_path, a.preset)
+        print("wrote", pe_path)
         print("matrix (Q3.10):\n", t[1])
         if a.vectors:
             write_vectors(t, a.vectors)

@@ -3,24 +3,30 @@
 // preset : balanced
 // params : {"in_gamma": 2.4, "out_gamma": 2.2, "lcd_mix": 0.5, "saturation": 1.0, "white": [1.0, 1.0, 1.0], "brightness": 1.0, "matrix": null}
 //
-// 6-bit RGB in -> degamma ROM -> 3x3 matrix (Q3.10) -> clamp -> encode ROM.
-// Latency: 4 clocks from (rgb_in) to (rgb_out). Fully pipelined, 1 pixel/clk.
-// Bit layout of rgb_in / rgb_out follows the panel: {B[5:0], G[5:0], R[5:0]}.
+// 12-bit linear RGB in (from pixel_enhance, whose degamma ROM is generated
+// from the same preset) -> 3x3 matrix (Q3.10) -> clamp -> encode ROM.
+// One encode ROM is shared by the three channels (R, G, B in successive
+// clocks), so valid_in pulses must be at least 4 clocks apart.
+// Latency: valid_out is high exactly 7 clocks after valid_in.
+// Bit layout: lin_in = {B,G,R} 12 bit each, rgb_out = {B,G,R} 6 bit each.
 // ---------------------------------------------------------------------------
 module gbc_color_lut (
     input             clk,
-    input      [17:0] rgb_in,
-    output     [17:0] rgb_out
+    input             valid_in,
+    input      [35:0] lin_in,
+    output reg        valid_out,
+    output reg [17:0] rgb_out
 );
     localparam signed [13:0] M00 = 14'sd932, M01 = 14'sd123, M02 = -14'sd31;
     localparam signed [13:0] M10 = 14'sd64, M11 = 14'sd852, M12 = 14'sd108;
     localparam signed [13:0] M20 = 14'sd100, M21 = 14'sd38, M22 = 14'sd886;
 
-    // stage 1: degamma (registered ROM)
-    wire [11:0] lr, lg, lb;
-    gbc_color_degamma_rom u_deg_r (.clk(clk), .addr(rgb_in[5:0]),   .q(lr));
-    gbc_color_degamma_rom u_deg_g (.clk(clk), .addr(rgb_in[11:6]),  .q(lg));
-    gbc_color_degamma_rom u_deg_b (.clk(clk), .addr(rgb_in[17:12]), .q(lb));
+    reg [5:0] v;                              // v[k]: stage k+1 holds a pixel
+    always @(posedge clk) v <= {v[4:0], valid_in};
+
+    // stage 1: input register
+    reg [11:0] lr, lg, lb;
+    always @(posedge clk) if (valid_in) {lb, lg, lr} <= lin_in;
 
     // stage 2: 3x3 matrix in linear light
     wire signed [12:0] sr = {1'b0, lr};
@@ -50,89 +56,19 @@ module gbc_color_lut (
         yb <= clamp_lin(acc_b);
     end
 
-    // stage 4: encode to panel code (registered ROM)
-    wire [5:0] or_, og, ob;
-    gbc_color_encode_rom u_enc_r (.clk(clk), .addr(yr), .q(or_));
-    gbc_color_encode_rom u_enc_g (.clk(clk), .addr(yg), .q(og));
-    gbc_color_encode_rom u_enc_b (.clk(clk), .addr(yb), .q(ob));
-
-    assign rgb_out = {ob, og, or_};
-endmodule
-
-module gbc_color_degamma_rom (
-    input              clk,
-    input      [5:0]  addr,
-    output reg [11:0]  q
-);
-    reg [11:0] mem [0:63] /* synthesis syn_romstyle = "block_rom" */;
-    initial begin
-        mem[0] = 12'd0;
-        mem[1] = 12'd0;
-        mem[2] = 12'd1;
-        mem[3] = 12'd3;
-        mem[4] = 12'd6;
-        mem[5] = 12'd10;
-        mem[6] = 12'd15;
-        mem[7] = 12'd22;
-        mem[8] = 12'd30;
-        mem[9] = 12'd40;
-        mem[10] = 12'd51;
-        mem[11] = 12'd65;
-        mem[12] = 12'd80;
-        mem[13] = 12'd96;
-        mem[14] = 12'd115;
-        mem[15] = 12'd136;
-        mem[16] = 12'd159;
-        mem[17] = 12'd183;
-        mem[18] = 12'd210;
-        mem[19] = 12'd240;
-        mem[20] = 12'd271;
-        mem[21] = 12'd305;
-        mem[22] = 12'd341;
-        mem[23] = 12'd379;
-        mem[24] = 12'd420;
-        mem[25] = 12'd463;
-        mem[26] = 12'd509;
-        mem[27] = 12'd557;
-        mem[28] = 12'd608;
-        mem[29] = 12'd661;
-        mem[30] = 12'd717;
-        mem[31] = 12'd776;
-        mem[32] = 12'd837;
-        mem[33] = 12'd901;
-        mem[34] = 12'd968;
-        mem[35] = 12'd1038;
-        mem[36] = 12'd1111;
-        mem[37] = 12'd1186;
-        mem[38] = 12'd1265;
-        mem[39] = 12'd1346;
-        mem[40] = 12'd1430;
-        mem[41] = 12'd1518;
-        mem[42] = 12'd1608;
-        mem[43] = 12'd1702;
-        mem[44] = 12'd1798;
-        mem[45] = 12'd1898;
-        mem[46] = 12'd2000;
-        mem[47] = 12'd2106;
-        mem[48] = 12'd2216;
-        mem[49] = 12'd2328;
-        mem[50] = 12'd2444;
-        mem[51] = 12'd2563;
-        mem[52] = 12'd2685;
-        mem[53] = 12'd2810;
-        mem[54] = 12'd2939;
-        mem[55] = 12'd3072;
-        mem[56] = 12'd3207;
-        mem[57] = 12'd3347;
-        mem[58] = 12'd3489;
-        mem[59] = 12'd3635;
-        mem[60] = 12'd3785;
-        mem[61] = 12'd3938;
-        mem[62] = 12'd4095;
-        mem[63] = 12'd4095;
+    // stages 4-6: one encode ROM, R then G then B
+    wire [11:0] addr = v[2] ? yr : v[3] ? yg : yb;
+    wire [5:0] q;
+    gbc_color_encode_rom u_enc (.clk(clk), .addr(addr), .q(q));
+    reg [5:0] o_r, o_g;
+    always @(posedge clk) begin
+        if (v[3]) o_r <= q;
+        if (v[4]) o_g <= q;
+        valid_out <= v[5];
+        if (v[5]) rgb_out <= {q, o_g, o_r};
     end
-    always @(posedge clk) q <= mem[addr];
 endmodule
+
 module gbc_color_encode_rom (
     input              clk,
     input      [11:0]  addr,

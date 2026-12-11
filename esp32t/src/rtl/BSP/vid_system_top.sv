@@ -379,6 +379,43 @@ module vid_system_top #(parameter ISSIMU=0)
     // Mid = Green
     // LSBs == Red
 
+    // ------------------------------------------------------------------
+    // Overlay (OSD, battery, timer) is now mixed into the game pixel BEFORE
+    // the pixel enhancer, so it travels with the delayed stream. The overlay
+    // registers are one clock behind gb_lcd_clkena, as before, so pair them
+    // with the pixel registered on that clock.
+    // ------------------------------------------------------------------
+    reg [17:0] psel_r;
+    reg        psel_v;
+    always@(posedge hClk)
+    begin
+        psel_v <= gb_lcd_clkena;
+        psel_r <= psel;
+    end
+    wire [17:0] pselMixed = overlayCrush ? {2'd0,psel_r[17:14],2'd0,psel_r[11:8],2'd0,psel_r[5:2]} :
+                            overlayActive ? overlayColor : psel_r;
+
+    // De-dither + MLAA (tools/dedither). Enabled together with the LCD
+    // colour correction; when off it passes pixels through unchanged.
+    // Its output is 9 GB lines later than the core, with regenerated sync.
+    wire        peValid, peHsync, peVsync;
+    wire [17:0] pePixel;
+    wire [35:0] peLin;
+    pixel_enhance u_pixel_enhance (
+        .clk       (hClk),
+        .rst       (reset),
+        .enable    (colorCorrectionEnableLCD),
+        .in_valid  (psel_v),
+        .in_pixel  (pselMixed),
+        .in_hsync  (gb_lcd_mode[1]),
+        .in_vsync  (gb_lcd_vsync),
+        .out_valid (peValid),
+        .out_pixel (pePixel),
+        .out_lin   (peLin),
+        .out_hsync (peHsync),
+        .out_vsync (peVsync)
+    );
+
     wire hValidCorrected;
     wire hHsyncCorrected;
     wire hVsyncCorrected;
@@ -387,42 +424,23 @@ module vid_system_top #(parameter ISSIMU=0)
 
     color_correction u_color_correction(
         .hClk(hClk),
-        .hValid(gb_lcd_clkena),
-        .hHsync(gb_lcd_mode[1]),
-        .hVsync(gb_lcd_vsync),
+        .hValid(peValid),
+        .hHsync(peHsync),
+        .hVsync(peVsync),
         .hCorrectLCD(colorCorrectionEnableLCD),
         .hCorrectUVC(colorCorrectionEnableUVC),
-        .hColorPixel(psel),
+        .hColorPixel(pePixel),
+        .hLinPixel(peLin),
         .hValidCorrected(hValidCorrected),
         .hHsyncCorrected(hHsyncCorrected),
         .hVsyncCorrected(hVsyncCorrected),
         .hColorPixelCorrected(hColorPixelCorrected),
         .hColorPixelUVCCorrected(hColorPixelUVCCorrected)
     );
-    
-    // color_correction now has 4 more clocks of latency (LUT pipeline), so
-    // delay the overlay by the same amount to keep OSD/battery/timer aligned.
-    reg [17:0] overlayColorD [0:3];
-    reg [3:0]  overlayActiveD;
-    reg [3:0]  overlayCrushD;
-    always@(posedge hClk)
-    begin
-        overlayColorD[0] <= overlayColor;
-        overlayColorD[1] <= overlayColorD[0];
-        overlayColorD[2] <= overlayColorD[1];
-        overlayColorD[3] <= overlayColorD[2];
-        overlayActiveD   <= {overlayActiveD[2:0], overlayActive};
-        overlayCrushD    <= {overlayCrushD[2:0],  overlayCrush};
-    end
-    wire [17:0] overlayColorA  = overlayColorD[3];
-    wire        overlayActiveA = overlayActiveD[3];
-    wire        overlayCrushA  = overlayCrushD[3];
 
-    wire [17:0] hColorPixelLCD = overlayCrushA ? {2'd0,hColorPixelCorrected[17:14],2'd0,hColorPixelCorrected[11:8],2'd0,hColorPixelCorrected[5:2]} : 
-                                 overlayActiveA ? overlayColorA : hColorPixelCorrected;
-                                 
-    wire [17:0] hColorPixelUVC = overlayCrushA ? {2'd0,hColorPixelUVCCorrected[17:14],2'd0,hColorPixelUVCCorrected[11:8],2'd0,hColorPixelUVCCorrected[5:2]} : 
-                                 overlayActiveA ? overlayColorA : hColorPixelUVCCorrected;
+    // overlay is already part of the pixel
+    wire [17:0] hColorPixelLCD = hColorPixelCorrected;
+    wire [17:0] hColorPixelUVC = hColorPixelUVCCorrected;
 
     // The USB tap shares the corrected/overlaid source pixels with panel
     // writes, but has its own line buffers and clock crossing. The emulator
@@ -475,83 +493,61 @@ module color_correction(
     input                     hValid,
     input                     hHsync,
     input                     hVsync,
-    input       [17:0]        hColorPixel,
+    input       [17:0]        hColorPixel,     // {B,G,R} 6 bit
+    input       [35:0]        hLinPixel,       // {B,G,R} 12 bit linear
 
-    output  reg               hValidCorrected,
-    output  reg               hHsyncCorrected,
-    output  reg               hVsyncCorrected,
-    output  reg [17:0]        hColorPixelCorrected,
-    output  reg [17:0]        hColorPixelUVCCorrected
+    output                    hValidCorrected,
+    output                    hHsyncCorrected,
+    output                    hVsyncCorrected,
+    output      [17:0]        hColorPixelCorrected,
+    output      [17:0]        hColorPixelUVCCorrected
 );
+    // LCD: generated LUT (gbc_color_lut.v, tools/gbc_color) on the linear
+    // pixel from pixel_enhance, or the plain 6-bit pixel when disabled.
+    // UVC: original matrix, unchanged. All outputs have LAT clocks latency
+    // (the LUT's); valid pulses from pixel_enhance are 4+ clocks apart.
+    localparam LAT = 7;
 
-    wire [5:0] red = hColorPixel[5:0];
+    wire [5:0] red   = hColorPixel[5:0];
     wire [5:0] green = hColorPixel[11:6];
-    wire [5:0] blue = hColorPixel[17:12];
+    wire [5:0] blue  = hColorPixel[17:12];
 
     wire [9:0] r10 = (red * 'd13) + (green * 'd2) + blue; // 999
     wire [7:0] g8 = (green * 'd3) + blue; // 252
     wire [9:0] b10 = (red * 'd3) + (green * 'd2) + (blue * 'd11); // 1008
 
-    wire [15:0] rlcd1 = red[5:1]  * 'd216  + green[5:1] * 'd30;
-    wire [15:0] rlcd2 = blue[5:1] * 'd25;
-    wire [15:0] rlcd3 = ( rlcd1 < rlcd2 ) ? 'd0 : rlcd1 - rlcd2;
-    wire [15:0] glcd = red[5:1] * 'd39  + green[5:1] * 'd137 +  blue[5:1] * 'd24;//620 + 1054 + 217 = 1891
-    wire [15:0] blcd = red[5:1] * 'd21  + green[5:1] * 'd24 +  blue[5:1] * 'd125;//620 + 1054 + 217 = 1891
-
-    wire [5:0] blcdc = blcd[13] ? 6'h3F : blcd[12:7];
-    wire [5:0] glcdc = glcd[13] ? 6'h3F : glcd[12:7];
-    wire [5:0] rlcdc = rlcd3[13] ? 6'h3F : rlcd3[12:7];
-
-    // LCD path: when colour correction is enabled, use the generated LUT
-    // pipeline (gbc_color_lut.v, see tools/gbc_color). It has 4 register
-    // stages, so the module's total latency grows from 1 to 5 clocks and every
-    // output (sync, valid, both pixel paths) is delayed by 4 more clocks than
-    // before; vid_system_top delays the OSD overlay by the same 4 clocks.
-    // Set USE_LUT = 0 to get the original matrix back (latency stays 5).
-    localparam USE_LUT   = 1;
-    localparam EXTRA_LAT = 3;   // delay-line length matching the LUT's 4 stages
-
+    wire        lutValid;
     wire [17:0] lutPixel;
     gbc_color_lut u_gbc_color_lut (
-        .clk     (hClk),
-        .rgb_in  (hColorPixel),
-        .rgb_out (lutPixel)
+        .clk       (hClk),
+        .valid_in  (hValid),
+        .lin_in    (hLinPixel),
+        .valid_out (lutValid),
+        .rgb_out   (lutPixel)
     );
 
-    reg        stValid, stHsync, stVsync;
-    reg [17:0] stLCD, stUVC;
-    always@(posedge hClk)
-    begin
-        stValid <= hValid;
-        stHsync <= hHsync;
-        stVsync <= hVsync;
-        stLCD   <= ~hCorrectLCD ? {blue, green, red} : {blcdc, glcdc, rlcdc};
-        stUVC   <= ~hCorrectUVC ? {blue, green, red} : {b10[9:4], g8[7:2], r10[9:4]};
-    end
-
-    reg [EXTRA_LAT-1:0] dValid, dHsync, dVsync;
-    reg [17:0]          dLCD [0:EXTRA_LAT-1];
-    reg [17:0]          dUVC [0:EXTRA_LAT-1];
-    reg [EXTRA_LAT-1:0] dUseLut;
+    reg [LAT-1:0] dValid, dHsync, dVsync, dLut;
+    reg [17:0]    dRaw [0:LAT-1];
+    reg [17:0]    dUVC [0:LAT-1];
     integer k;
     always@(posedge hClk)
     begin
-        dValid  <= {dValid[EXTRA_LAT-2:0], stValid};
-        dHsync  <= {dHsync[EXTRA_LAT-2:0], stHsync};
-        dVsync  <= {dVsync[EXTRA_LAT-2:0], stVsync};
-        dUseLut <= {dUseLut[EXTRA_LAT-2:0], hCorrectLCD};
-        dLCD[0] <= stLCD;
-        dUVC[0] <= stUVC;
-        for (k = 1; k < EXTRA_LAT; k = k + 1) begin
-            dLCD[k] <= dLCD[k-1];
+        dValid <= {dValid[LAT-2:0], hValid};
+        dHsync <= {dHsync[LAT-2:0], hHsync};
+        dVsync <= {dVsync[LAT-2:0], hVsync};
+        dLut   <= {dLut[LAT-2:0],   hCorrectLCD};
+        dRaw[0] <= {blue, green, red};
+        dUVC[0] <= ~hCorrectUVC ? {blue, green, red} : {b10[9:4], g8[7:2], r10[9:4]};
+        for (k = 1; k < LAT; k = k + 1) begin
+            dRaw[k] <= dRaw[k-1];
             dUVC[k] <= dUVC[k-1];
         end
-
-        hValidCorrected         <= dValid[EXTRA_LAT-1];
-        hHsyncCorrected         <= dHsync[EXTRA_LAT-1];
-        hVsyncCorrected         <= dVsync[EXTRA_LAT-1];
-        hColorPixelCorrected    <= (USE_LUT && dUseLut[EXTRA_LAT-1]) ? lutPixel : dLCD[EXTRA_LAT-1];
-        hColorPixelUVCCorrected <= dUVC[EXTRA_LAT-1];
     end
+
+    assign hValidCorrected         = dValid[LAT-1];
+    assign hHsyncCorrected         = dHsync[LAT-1];
+    assign hVsyncCorrected         = dVsync[LAT-1];
+    assign hColorPixelCorrected    = dLut[LAT-1] ? lutPixel : dRaw[LAT-1];
+    assign hColorPixelUVCCorrected = dUVC[LAT-1];
 
 endmodule

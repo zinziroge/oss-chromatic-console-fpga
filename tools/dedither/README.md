@@ -17,11 +17,9 @@ python3 tools/dedither/dedither.py tools/dedither/preview [--image shot.png ...]
 - Stripe detection requires 4+ alternating lines (7 rows) to avoid false hits on text. As a result, the 2 rows at each edge of a striped area stay unblended.
 - The linear blend looks closer to how the eye mixes dithering than the gamma blend does, which is what frame blend uses.
 
-## Notes for an FPGA implementation (not built yet)
+## FPGA implementation
 
-- About 8 line buffers of 160 x 15 bit (~19 Kbit) plus comparators.
-- The output is delayed by about 4 lines. The sync signals to the panel and the alignment with the previous frame used by frame blend (in PSRAM) must be redesigned to match.
-- Doing the linear blend means feeding it into stage 1 or 2 of `gbc_color_lut` (degamma twice, then average).
+See "Hardware (pixel_enhance)" at the end of this file.
 
 # MLAA prototype (diagonal smoothing)
 
@@ -40,4 +38,40 @@ python3 tools/dedither/mlaa.py tools/dedither/preview [--image shot.png ...]
 ## Open issues
 - Where a foreign object (such as a thin line) crosses a dithered area, small patches of dithering remain next to it (de-dither side).
 - Small dither patches remain at sharp peaks, such as the mountain top.
-- FPGA: horizontal runs can be found within one line buffer, but vertical runs are capped at `MAX_RUN_V` (8 rows) because each row costs a line buffer.
+
+# Hardware (pixel_enhance)
+
+`esp32t/src/rtl/BSP/pixel_enhance.v` runs de-dither and careful MLAA in the FPGA, between the frame blend (`psel`) and the color LUT:
+
+```
+GB core -> psel (frame blend) -> OSD overlay -> pixel_enhance -> gbc_color_lut -> ST7785 panel
+```
+
+- `hwmodel.py` is the bit-exact Python model of the RTL. Its stages follow the RTL one to one. Running it writes `preview/hwmodel_*.png`.
+- The enhancer is switched on and off with the LCD color-correction menu item, the same bit as the color LUT. When it is off, pixels pass through unchanged (with the same delay).
+- Output is delayed by 9 GB lines (about 1 ms). The sync signals are regenerated with the same delay, so the panel timing just shifts by 9 lines. The last 9 lines are flushed during vblank.
+- Blending is done in linear light. The pixel goes to the color LUT as a linear value, so blended colors are not rounded to RGB666 before the LUT.
+- Differences from the prototype:
+  - Stripe dither is not detected; only the checker type is.
+  - MLAA runs are capped at 8 pixels horizontally and 3 rows vertically.
+- The OSD (menu, battery, timer) now passes through the enhancer and the color LUT, so its colors are color-corrected too.
+
+## Verification
+
+```sh
+python3 tools/dedither/verify_pe.py           # RTL vs hwmodel, 7 frames, ~2.5 min
+python3 tools/dedither/verify_integration.py  # pixel_enhance -> color_correction -> panel master, ~2 min
+```
+
+- `verify_pe.py` drives GB-like timing with random stalls and compares every output pixel with `hwmodel.py`. All 7 frames (scenes, random, noise, disabled) are bit-exact.
+- `verify_integration.py` checks the pixel the panel master actually reads out for each panel position, against `hwmodel` + the LUT. All checked frames match. The first frame after power-up is not checked: until its first vsync the stock panel scan free-runs, so that frame is read out of phase (as in the stock design).
+- Requires iverilog. Neither test has been run on Gowin EDA or on hardware.
+
+## Resources (yosys `synth_gowin -family gw5a` estimate)
+
+| block | LUT4 | ALU | FF | BSRAM |
+|---|---|---|---|---|
+| pixel_enhance | ~7.7k | 765 | ~3.1k | 12 per yosys, ~7 with 1024x18 packing |
+| gbc_color_lut | ~0.9k | 218 | ~150 | 2 |
+
+GW5A-25 has 23,040 LUT4/FF and 56 BSRAM blocks. The stock design's usage is not in the repo; a rough count of its memories gives about 45 BSRAM blocks. This is only an estimate. The real answer is the Gowin EDA resource report.
