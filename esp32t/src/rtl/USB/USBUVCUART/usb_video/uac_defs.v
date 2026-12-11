@@ -102,6 +102,6 @@
 `define AUDIO_DATA_EP_NUM               8'h05 /* (8'h85) */
 `define UAC_PACKET_SIZE                 11'd24
 
-`define UAC_INTERFACE_BASE		4
+`define UAC_INTERFACE_BASE		2
 `define UAC_AC_INTERFACE		(`UAC_INTERFACE_BASE)
 `define UAC_AS_INTERFACE		(`UAC_INTERFACE_BASE + 1)

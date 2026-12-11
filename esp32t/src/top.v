@@ -747,6 +747,20 @@ module top #(
         .video_line_end(capture_line_end),
         .video_pixel(capture_pixel),
         .debugs(debugs),
+
+        // Cartridge bus sniffer: the signals the emulator core drives / reads
+        .sniff_clk(hClk),
+        .sniff_rst(!cartridge_reset_sync[1]),
+        .sniff_a(core_cart_a),
+        .sniff_d_out(core_cart_d_out),
+        .sniff_d_in(core_cart_d_in),
+        .sniff_bus_clk(core_cart_clk),
+        .sniff_cs(core_cart_cs),
+        .sniff_rd(core_cart_rd),
+        .sniff_wr(core_cart_wr),
+        .sniff_dir(core_cart_data_dir_e),
+        .sniff_enabled(),
+
         .playerNum({4'd0, system_control[7:4]}),
         .usb_dxp_io(usb_dxp_io),
         .usb_dxn_io(usb_dxn_io),

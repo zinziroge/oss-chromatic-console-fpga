@@ -65,7 +65,14 @@ foreach {key option} {
 } {
     set value [ide_option $key]
     puts "IDE option: -$option $value"
-    set_option -$option $value
+    if {[catch {set_option -$option $value} err]} {
+        # Local patch: newer Gowin CLI (e.g. 1.9.12.04) lacks some options; skip only if disabled
+        if {$value eq "0"} {
+            puts "WARNING: skipping unsupported option -$option (value 0): $err"
+        } else {
+            error $err
+        }
+    }
 }
 # The GW5A CLI rejects gen_ibis even when disabled.
 if {[ide_option Generate_IBIS_File]} {

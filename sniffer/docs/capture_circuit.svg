@@ -1,0 +1,287 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="960" viewBox="0 0 1600 960">
+  <defs>
+    <marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="11" markerHeight="11" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#333"/>
+    </marker>
+    <marker id="arb" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="11" markerHeight="11" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#1f5fa8"/>
+    </marker>
+    <marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="11" markerHeight="11" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#c0392b"/>
+    </marker>
+    <style>
+      text { font-family: "Yu Gothic UI", "Meiryo", "Noto Sans JP", sans-serif; fill: #222; }
+      .t  { font-size: 15px; }
+      .s  { font-size: 13px; }
+      .xs { font-size: 12px; fill: #444; }
+      .b  { font-weight: bold; }
+      .m  { font-family: Consolas, "Courier New", monospace; }
+      .box  { fill: #fff; stroke: #333; stroke-width: 1.6; }
+      .ff   { fill: #fff6d6; stroke: #333; stroke-width: 1.6; }
+      .key  { fill: #ffe9e6; stroke: #c0392b; stroke-width: 2; }
+      .w    { stroke: #333; stroke-width: 2; fill: none; }
+      .bus  { stroke: #333; stroke-width: 4; fill: none; }
+      .wb   { stroke: #1f5fa8; stroke-width: 2; fill: none; }
+      .wr   { stroke: #c0392b; stroke-width: 2; fill: none; }
+    </style>
+  </defs>
+
+  <rect width="1600" height="960" fill="#ffffff"/>
+
+  <!-- タイトル -->
+  <text x="30" y="42" style="font-size:26px" class="b">Chromatic カートリッジバス スニファー: 波形取得の回路</text>
+  <text x="30" y="70" class="t">FPGA 内部でカートリッジへ向かう信号を分岐 → hClk で 2 段 FF に取り込み → 前回の記録と違ったら「経過 tick + 新しい値」を 1 レコードとして記録 → USB へ</text>
+
+  <rect x="1040" y="95" width="540" height="545" rx="10" fill="#fdf1e4" stroke="#d07a1c"/>
+  <!-- ================= 既存の回路 ================= -->
+  <rect x="20" y="95" width="310" height="545" rx="10" fill="#f3f3f3" stroke="#999" stroke-dasharray="6 4"/>
+  <text x="34" y="120" class="t b">既存の回路 (公式ファーム)</text>
+
+  <rect x="55" y="140" width="210" height="64" rx="6" class="box"/>
+  <text x="160" y="168" class="t b" text-anchor="middle">GB コア</text>
+  <text x="160" y="190" class="xs" text-anchor="middle">(Gameboy_MiSTer, hClk で動作)</text>
+
+  <rect x="55" y="330" width="210" height="64" rx="6" class="box"/>
+  <text x="160" y="358" class="t b" text-anchor="middle">cartridge_interface</text>
+  <text x="160" y="380" class="xs" text-anchor="middle">ピンへの出し入れ</text>
+
+  <rect x="55" y="500" width="210" height="80" rx="6" class="box"/>
+  <text x="160" y="526" class="t b" text-anchor="middle">FPGA ピン</text>
+  <text x="160" y="546" class="s" text-anchor="middle">→ レベル変換 IC</text>
+  <text x="160" y="566" class="s" text-anchor="middle">→ カートリッジ端子</text>
+
+  <!-- コア → interface のバス -->
+  <line x1="120" y1="204" x2="120" y2="330" class="bus" marker-end="url(#ar)"/>
+  <line x1="205" y1="330" x2="205" y2="204" class="w" marker-end="url(#ar)"/>
+  <text x="30" y="262" class="xs m">A, CLK, CS,</text>
+  <text x="30" y="277" class="xs m">RD, WR, DIR,</text>
+  <text x="30" y="292" class="xs m">d_out</text>
+
+  <line x1="120" y1="394" x2="120" y2="500" class="bus" marker-end="url(#ar)"/>
+  <line x1="205" y1="500" x2="205" y2="394" class="w" marker-end="url(#ar)"/>
+
+  <text x="34" y="612" class="xs">外部プローブは使わない。ゲームの動作に影響しない (読むだけ)</text>
+
+  <!-- ================= hClk ドメイン ================= -->
+  <rect x="345" y="95" width="695" height="545" rx="10" fill="#eaf2fb" stroke="#1f5fa8"/>
+  <text x="360" y="120" class="t b" style="fill:#1f5fa8">hClk 16.777216 MHz のドメイン (1 tick ≈ 59.6 ns)</text>
+
+  <!-- D の MUX -->
+  <path d="M375,190 L415,202 L415,262 L375,274 z" class="box"/>
+  <text x="380" y="236" class="xs m">MUX</text>
+  <text x="372" y="182" class="xs m">d_out</text>
+  <text x="372" y="292" class="xs m">d_in</text>
+  <text x="360" y="485" class="xs">D はバスに乗っている方を選ぶ:</text>
+  <text x="360" y="501" class="xs">DIR=1 → d_in (カートリッジが出した値)</text>
+  <text x="360" y="517" class="xs">DIR=0 → d_out (FPGA が出した値)</text>
+  <!-- d_out 入力: 既存回路から (概念的) -->
+
+  <!-- A/ctrl は MUX を通らない -->
+  
+  <text x="352" y="143" class="xs">A, 制御 21 bit</text>
+  
+
+  <!-- 連結 -->
+  <rect x="436" y="140" width="12" height="108" rx="2" fill="#555"/>
+  <line x1="415" y1="232" x2="434" y2="232" class="bus" marker-end="url(#ar)"/>
+  <line x1="448" y1="200" x2="473" y2="200" class="bus" marker-end="url(#ar)"/>
+  <text x="456" y="166" class="xs b">← 連結 {A, D, 制御} = 29 bit</text>
+  <!-- 2 段 FF -->
+  <rect x="475" y="180" width="70" height="104" rx="3" class="ff"/>
+  <text x="510" y="214" class="t b m" text-anchor="middle">D  Q</text>
+  <text x="510" y="250" class="t b" text-anchor="middle">s1</text>
+  <path d="M475,266 L487,274 L475,282" class="w"/>
+  <line x1="545" y1="232" x2="590" y2="232" class="bus" marker-end="url(#ar)"/>
+  <rect x="595" y="180" width="70" height="104" rx="3" class="ff"/>
+  <text x="630" y="214" class="t b m" text-anchor="middle">D  Q</text>
+  <text x="630" y="250" class="t b" text-anchor="middle">s2</text>
+  <path d="M595,266 L607,274 L595,282" class="w"/>
+  <!-- hClk -->
+  <polyline points="455,380 455,274 475,274" class="w"/>
+  <polyline points="455,380 580,380 580,274 595,274" class="w"/>
+  <text x="360" y="385" class="s m">hClk</text>
+  <line x1="400" y1="380" x2="455" y2="380" class="w"/>
+  <!-- 説明 -->
+  <rect x="465" y="395" width="215" height="58" rx="6" fill="#fff" stroke="#1f5fa8" stroke-dasharray="4 3"/>
+  <text x="572" y="418" class="s b" text-anchor="middle" style="fill:#1f5fa8">s1 → s2 の 2 段 FF で同期化</text>
+  <text x="572" y="438" class="xs" text-anchor="middle">非同期の d_in のメタステーブル対策</text>
+
+  <!-- 比較器と prev -->
+  <line x1="665" y1="232" x2="740" y2="232" class="bus" marker-end="url(#ar)"/>
+  <circle cx="765" cy="232" r="24" class="key"/>
+  <text x="765" y="241" style="font-size:24px" class="b" text-anchor="middle">≠</text>
+  <rect x="720" y="300" width="96" height="58" rx="3" class="ff"/>
+  <text x="768" y="324" class="s b" text-anchor="middle">prev</text>
+  <text x="768" y="344" class="xs" text-anchor="middle">前回記録した値</text>
+  <line x1="765" y1="300" x2="765" y2="256" class="bus" marker-end="url(#ar)"/>
+  <polyline points="700,232 700,329 720,329" class="w" marker-end="url(#ar)"/>
+  <text x="680" y="372" class="xs">記録したら s2 を保存</text>
+
+  <!-- delta カウンタ -->
+  <rect x="705" y="420" width="125" height="66" rx="6" class="box"/>
+  <text x="767" y="446" class="s b" text-anchor="middle">delta カウンタ</text>
+  <text x="767" y="466" class="xs" text-anchor="middle">毎 tick +1、記録で 0</text>
+  <text x="767" y="480" class="xs" text-anchor="middle">511 で時間送りレコード</text>
+
+  <!-- レコード生成 -->
+  <rect x="850" y="150" width="140" height="230" rx="6" class="key"/>
+  <text x="920" y="176" class="t b" text-anchor="middle">レコード生成</text>
+  <text x="860" y="202" class="xs">変化あり</text>
+  <text x="860" y="218" class="xs">または delta = 511</text>
+  <text x="860" y="234" class="xs">→ 1 レコード書く</text>
+  <text x="860" y="262" class="xs">H = 2 バイト</text>
+  <text x="860" y="278" class="xs">+ A 2 バイト (変化時)</text>
+  <text x="860" y="294" class="xs">+ D 1 バイト (変化時)</text>
+  <text x="860" y="320" class="xs">変化がない間は</text>
+  <text x="860" y="336" class="xs">何も書かない</text>
+  <text x="860" y="352" class="xs">→ データ量を圧縮</text>
+  <line x1="789" y1="232" x2="848" y2="232" class="wr" marker-end="url(#arr)"/>
+  <text x="796" y="222" class="xs b" style="fill:#c0392b">changed</text>
+  <polyline points="830,453 838,453 838,350 848,350" class="w" marker-end="url(#ar)"/>
+  <text x="836" y="444" class="xs m">Δ</text>
+
+  <!-- あふれ処理 -->
+  <rect x="850" y="420" width="140" height="96" rx="6" class="box"/>
+  <text x="920" y="444" class="s b" text-anchor="middle">あふれ処理</text>
+  <text x="857" y="466" class="xs">FIFO がほぼ満杯なら</text>
+  <text x="857" y="482" class="xs">捨てて lost を数え、</text>
+  <text x="857" y="498" class="xs">空いたら 'O' レコード</text>
+
+  <!-- 記録 ON/OFF の同期 -->
+  <rect x="560" y="545" width="52" height="58" rx="3" class="ff"/>
+  <rect x="630" y="545" width="52" height="58" rx="3" class="ff"/>
+  <text x="586" y="580" class="xs b" text-anchor="middle">FF</text>
+  <text x="656" y="580" class="xs b" text-anchor="middle">FF</text>
+  <line x1="612" y1="574" x2="630" y2="574" class="w"/>
+  <text x="560" y="535" class="xs">en_sync (2 段 FF)</text>
+  <polyline points="682,574 920,574 920,516" class="wb" marker-end="url(#arb)"/>
+  <text x="700" y="566" class="xs" style="fill:#1f5fa8">cap_en (記録する / しない)</text>
+
+  <!-- ================= クロック乗り換え FIFO ================= -->
+  <rect x="1000" y="190" width="80" height="140" rx="4" fill="#fff" stroke="#333" stroke-width="2"/>
+  <line x1="1000" y1="218" x2="1080" y2="218" stroke="#999"/>
+  <line x1="1000" y1="246" x2="1080" y2="246" stroke="#999"/>
+  <line x1="1000" y1="274" x2="1080" y2="274" stroke="#999"/>
+  <line x1="1000" y1="302" x2="1080" y2="302" stroke="#999"/>
+  <text x="1040" y="210" class="xs b" text-anchor="middle">非同期</text>
+  <text x="1040" y="238" class="xs b" text-anchor="middle">FIFO</text>
+  <text x="1040" y="266" class="xs m" text-anchor="middle">2048</text>
+  <text x="1040" y="294" class="xs m" text-anchor="middle">× 59 bit</text>
+  <text x="1040" y="322" class="xs" text-anchor="middle">乗り換え</text>
+  <line x1="990" y1="260" x2="998" y2="260" class="bus" marker-end="url(#ar)"/>
+  <polyline points="1040,330 1040,468 992,468" class="wr" marker-end="url(#arr)"/>
+  <text x="1046" y="410" class="xs" style="fill:#c0392b">AlmostFull</text>
+
+  <!-- ================= USB ドメイン ================= -->
+  <text x="1095" y="120" class="t b" style="fill:#b5620e">USB 側 60 MHz のドメイン (USB PHY のクロック)</text>
+
+  <rect x="1110" y="190" width="130" height="140" rx="6" class="box"/>
+  <text x="1175" y="230" class="s b" text-anchor="middle">バイト列化</text>
+  <text x="1175" y="256" class="xs" text-anchor="middle">1 レコード</text>
+  <text x="1175" y="272" class="xs" text-anchor="middle">= 2〜5 バイト</text>
+  <text x="1175" y="298" class="xs" text-anchor="middle">1 バイト / クロック</text>
+
+  <rect x="1270" y="190" width="140" height="140" rx="6" class="box"/>
+  <text x="1340" y="222" class="s b" text-anchor="middle">パケット FIFO</text>
+  <text x="1340" y="242" class="xs m" text-anchor="middle">4 KiB</text>
+  <text x="1340" y="266" class="xs" text-anchor="middle">512 B たまるか</text>
+  <text x="1340" y="282" class="xs" text-anchor="middle">約 50 µs で送信</text>
+  <text x="1340" y="306" class="xs" text-anchor="middle">失敗したら再送</text>
+
+  <rect x="1440" y="190" width="125" height="140" rx="6" class="box"/>
+  <text x="1502" y="222" class="s b" text-anchor="middle">USB デバイス</text>
+  <text x="1502" y="240" class="s b" text-anchor="middle">コントローラ</text>
+  <text x="1502" y="268" class="xs m" text-anchor="middle">CDC</text>
+  <text x="1502" y="286" class="xs m" text-anchor="middle">EP3 IN (bulk)</text>
+
+  <line x1="1080" y1="260" x2="1108" y2="260" class="bus" marker-end="url(#ar)"/>
+  <line x1="1240" y1="260" x2="1268" y2="260" class="bus" marker-end="url(#ar)"/>
+  <line x1="1410" y1="260" x2="1438" y2="260" class="bus" marker-end="url(#ar)"/>
+
+  <!-- コマンド -->
+  <rect x="1110" y="430" width="130" height="70" rx="6" class="box"/>
+  <text x="1175" y="458" class="s b" text-anchor="middle">enabled</text>
+  <text x="1175" y="480" class="xs m" text-anchor="middle">'S'→1  'P'→0</text>
+  <polyline points="1502,330 1502,465 1242,465" class="wb" marker-end="url(#arb)"/>
+  <text x="1300" y="456" class="xs" style="fill:#1f5fa8">EP3 OUT: 'S' 開始 / 'P' 停止</text>
+  <polyline points="1110,480 1090,480 1090,620 535,620 535,574 558,574" class="wb" marker-end="url(#arb)"/>
+
+  <!-- USB-C → PC -->
+  <line x1="1530" y1="330" x2="1530" y2="430" class="bus"/>
+  <text x="1538" y="390" class="xs b">USB-C</text>
+  <rect x="1300" y="520" width="265" height="100" rx="8" fill="#fff" stroke="#333" stroke-width="1.6"/>
+  <text x="1432" y="548" class="t b" text-anchor="middle">PC (COM ポートとして見える)</text>
+  <text x="1432" y="572" class="s m" text-anchor="middle">gbsniff_viewer.py</text>
+  <text x="1432" y="594" class="xs" text-anchor="middle">解読して波形表示 / VCD 出力</text>
+  <polyline points="1530,430 1530,518" class="bus" marker-end="url(#ar)"/>
+
+  <!-- ================= 下段: 記録の仕方 ================= -->
+  <text x="30" y="682" class="t b">記録の例: 変化した tick だけがレコードになる</text>
+  <text x="400" y="682" class="xs">(実機の記録より。倍速モードで CLK 1 周期 = 8 tick)</text>
+
+  <!-- tick 目盛り -->
+  <g class="m">
+    <text x="30" y="716" class="xs">hClk</text>
+    <text x="30" y="756" class="xs">CLK</text>
+    <text x="30" y="796" class="xs">A</text>
+    <text x="30" y="836" class="xs">D</text>
+    <text x="30" y="876" class="xs">記録</text>
+  </g>
+  <!-- hClk ticks: 20 ticks, 40px each from x=110 -->
+  <path d="M110,722 l0,-14 l20,0 l0,14 l20,0 l0,-14 l20,0 l0,14 l20,0 l0,-14 l20,0 l0,14 l20,0 l0,-14 l20,0 l0,14 l20,0 l0,-14 l20,0 l0,14 l20,0 l0,-14 l20,0 l0,14 l20,0 l0,-14 l20,0 l0,14 l20,0 l0,-14 l20,0 l0,14 l20,0 l0,-14 l20,0 l0,14 l20,0 l0,-14 l20,0 l0,14 l20,0 l0,-14 l20,0 l0,14 l20,0 l0,-14 l20,0 l0,14 l20,0 l0,-14 l20,0 l0,14 l20,0 l0,-14 l20,0 l0,14 l20,0 l0,-14 l20,0 l0,14 l20,0 l0,-14 l20,0 l0,14 l20,0 l0,-14 l20,0 l0,14 l20,0 l0,-14 l20,0 l0,14 l20,0" fill="none" stroke="#666" stroke-width="1.2"/>
+  <!-- CLK (倍速: 8 tick 周期, High 4 tick) -->
+  <path d="M110,764 l40,0 l0,-18 l160,0 l0,18 l160,0 l0,-18 l160,0 l0,18 l200,0" class="w"/>
+  <!-- A -->
+  <path d="M110,788 l36,0 l4,8 l-4,8 l-36,0 M150,796 l4,-8 l316,0 l4,8 l-4,8 l-316,0 z M470,796 l4,-8 l356,0 M470,796 l4,8 l356,0" fill="none" stroke="#b08a10" stroke-width="1.6"/>
+  <text x="300" y="801" class="xs m" text-anchor="middle">00D2</text>
+  <text x="640" y="801" class="xs m" text-anchor="middle">00D3</text>
+  <!-- D -->
+  <path d="M110,828 l76,0 l4,8 l-4,8 l-76,0 M190,836 l4,-8 l316,0 l4,8 l-4,8 l-316,0 z M510,836 l4,-8 l316,0 M510,836 l4,8 l316,0" fill="none" stroke="#b08a10" stroke-width="1.6"/>
+  <text x="140" y="841" class="xs m" text-anchor="middle">AF</text>
+  <text x="350" y="841" class="xs m" text-anchor="middle">E0</text>
+  <text x="670" y="841" class="xs m" text-anchor="middle">91</text>
+  <!-- 記録マーク -->
+  <g fill="#c0392b">
+    <circle cx="150" cy="872" r="6"/><circle cx="190" cy="872" r="6"/><circle cx="310" cy="872" r="6"/>
+    <circle cx="470" cy="872" r="6"/><circle cx="510" cy="872" r="6"/><circle cx="630" cy="872" r="6"/>
+  </g>
+  <g class="xs m">
+    <text x="150" y="898" text-anchor="middle">CLK↑ A</text>
+    <text x="196" y="914" text-anchor="middle">D</text>
+    <text x="310" y="898" text-anchor="middle">CLK↓</text>
+    <text x="470" y="898" text-anchor="middle">CLK↑ A</text>
+    <text x="516" y="914" text-anchor="middle">D</text>
+    <text x="630" y="898" text-anchor="middle">CLK↓</text>
+  </g>
+  <text x="110" y="944" class="s">18 tick で 6 レコード。変化のない 12 tick は何も書かない (経過時間は次のレコードの Δ に入る)</text>
+
+  <!-- レコード形式 -->
+  <rect x="900" y="668" width="680" height="270" rx="8" fill="#fafafa" stroke="#999"/>
+  <text x="918" y="696" class="t b">レコード形式 (リトルエンディアン)</text>
+  <g class="s m">
+    <rect x="918" y="712" width="40" height="34" fill="#ffe9e6" stroke="#333"/><text x="938" y="734" text-anchor="middle" class="xs m">A有</text>
+    <rect x="958" y="712" width="40" height="34" fill="#ffe9e6" stroke="#333"/><text x="978" y="734" text-anchor="middle" class="xs m">D有</text>
+    <rect x="998" y="712" width="230" height="34" fill="#eaf2fb" stroke="#333"/><text x="1113" y="734" text-anchor="middle" class="xs m">CLK CS RD WR DIR</text>
+    <rect x="1228" y="712" width="200" height="34" fill="#fff6d6" stroke="#333"/><text x="1328" y="734" text-anchor="middle" class="xs m">Δ (1〜511 tick)</text>
+    <text x="918" y="762" class="xs m">15</text><text x="958" y="762" class="xs m">14</text><text x="998" y="762" class="xs m">13</text>
+    <text x="1210" y="762" class="xs m">9</text><text x="1230" y="762" class="xs m">8</text><text x="1418" y="762" class="xs m">0</text>
+    <text x="1440" y="734" class="xs">H (2 バイト)</text>
+  </g>
+  <text x="918" y="790" class="s">続いて、A有 なら A[15:0] (2 バイト)、D有 なら D[7:0] (1 バイト)</text>
+  <text x="918" y="814" class="s">→ 1 レコード 2〜5 バイト。Δ を足していけば時刻が復元できる</text>
+  <text x="918" y="846" class="s b">特殊レコード (H = 0x0000 で始まる)</text>
+  <text x="918" y="870" class="s m">00 00 'S' "GBS1"</text><text x="1150" y="870" class="s">記録開始</text>
+  <text x="918" y="894" class="s m">00 00 'O' lost[31:0]</text><text x="1150" y="894" class="s">あふれて lost tick 分を捨てた</text>
+  <text x="918" y="920" class="xs">開始・あふれの直後は A と D を必ず含める (状態を取り直す)</text>
+  <!-- タップ: 3 本 -->
+  <polyline points="120,236 310,236 310,150 434,150" class="wr" marker-end="url(#arr)"/>
+  <polyline points="120,262 330,262 330,212 372,212" class="wr" marker-end="url(#arr)"/>
+  <polyline points="205,300 340,300 340,268 372,268" class="wr" marker-end="url(#arr)"/>
+  <circle cx="120" cy="236" r="6" fill="#c0392b"/>
+  <circle cx="120" cy="262" r="6" fill="#c0392b"/>
+  <circle cx="205" cy="300" r="6" fill="#c0392b"/>
+  <text x="214" y="230" class="xs b" style="fill:#c0392b">A, 制御</text>
+  <text x="250" y="256" class="xs b" style="fill:#c0392b">d_out</text>
+  <text x="250" y="294" class="xs b" style="fill:#c0392b">d_in</text>
+  <text x="222" y="322" class="s b" style="fill:#c0392b">● 分岐点</text>
+</svg>

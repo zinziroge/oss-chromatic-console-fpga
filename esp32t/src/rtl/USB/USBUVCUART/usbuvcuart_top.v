@@ -4,7 +4,7 @@
 `include "usb_video/uvc_defs.v"
 `include "usb_video/uac_defs.v"
 
-`define UART_BASE_IFACE  8'd2
+`define UART_BASE_IFACE  8'd0   // bus sniffer build: UVC removed, CDC is interfaces 0-1
 `define UART_CTRL_IFACE  (`UART_BASE_IFACE)
 `define UART_DATA_IFACE  (`UART_BASE_IFACE + 1)
 
@@ -32,6 +32,20 @@ module usbuvcuart_top #(parameter DEFAULT_SCALE_2X=1'b1)(
     input [15:0]        right,
 
     output  [7:0]       debugs,
+
+    // Cartridge bus sniffer (sniff_clk domain = hClk)
+    input               sniff_clk,
+    input               sniff_rst,
+    input   [15:0]      sniff_a,
+    input   [7:0]       sniff_d_out,
+    input   [7:0]       sniff_d_in,
+    input               sniff_bus_clk,
+    input               sniff_cs,
+    input               sniff_rd,
+    input               sniff_wr,
+    input               sniff_dir,
+    output              sniff_enabled,
+
     inout               usb_dxp_io,
     inout               usb_dxn_io,
     input               usb_rxdp_i,
@@ -253,13 +267,7 @@ module usbuvcuart_top #(parameter DEFAULT_SCALE_2X=1'b1)(
         .interface_alter_o(uart_iface_alter)
     );
 
-    interface_alt_select uvc_interface(
-        .RESET_IN(RESET_IN | usb_busreset),
-        .pClk(pClk),
-        .interface_update(interface_update & (interface_sel == `UVC_VS_INTERFACE)),
-        .interface_alter_i(interface_alter_o),
-        .interface_alter_o(uvc_iface_alter)
-    );
+    assign uvc_iface_alter = 8'd0;   // bus sniffer build: no UVC
 
     interface_alt_select uac_interface(
         .RESET_IN(RESET_IN),
@@ -271,7 +279,6 @@ module usbuvcuart_top #(parameter DEFAULT_SCALE_2X=1'b1)(
 
     assign interface_alter_i =
         (interface_sel == `UART_DATA_IFACE) ?  uart_iface_alter :
-        (interface_sel == `UVC_VS_INTERFACE) ?  uvc_iface_alter :
         (interface_sel == `UAC_AS_INTERFACE) ?  uac_iface_alter :
         8'd0;
 
@@ -508,26 +515,10 @@ module usbuvcuart_top #(parameter DEFAULT_SCALE_2X=1'b1)(
         .s_parity1_type(s_parity1_type),
         .s_data1_bits(s_data1_bits));
 
-    wire committed_scale_2x;
-    uvc_control #(.DEFAULT_SCALE_2X(DEFAULT_SCALE_2X)) uvc_if_ctrl(
-        .reset(RESET_IN | usb_busreset),
-        .clk(pClk),
-        .header_ready(header_ready),
-        .request_type(bmRequestType),
-        .request(bRequest),
-        .value(wValue),
-        .index(wIndex),
-        .length(wLength),
-        .offset(cdata_ofs),
-        .rxdata(usb_rxdat),
-        .rxact(usb_rxact),
-        .rxvalid(usb_rxval),
-        .txpop(usb_txpop),
-        .txvalid(cuvc_txval),
-        .txlength(cuvc_txdat_len),
-        .txdata(cuvc_txdat),
-        .scale_2x(committed_scale_2x)
-    );
+    // Bus sniffer build: no UVC class requests.
+    assign cuvc_txval = 1'b0;
+    assign cuvc_txdat = 8'd0;
+    assign cuvc_txdat_len = 12'd0;
 
     ctrl_uac uac_if_ctrl(
         .RESET_IN(RESET_IN),
@@ -547,53 +538,39 @@ module usbuvcuart_top #(parameter DEFAULT_SCALE_2X=1'b1)(
         .usb_txdat_len(cuac_txdat_len),
         .usb_txdat(cuac_txdat));
 
-    wire capture_reset = RESET_IN | usb_busreset;
-    wire capture_frame_start, capture_scale_2x, capture_pixel_valid;
-    wire [17:0] capture_pixel;
-    wire capture_byte_valid;
-    wire [7:0] capture_byte;
-    wire capture_overflow;
-    wire stream_enabled = usb_highspeed && !usb_suspend &&
-                          (uvc_iface_alter == 1 || uvc_iface_alter == 2);
-    uvc_capture capture (
-        .reset(capture_reset),
-        .source_clk(video_clk),
-        .source_frame_start(video_frame_start),
-        .source_line_end(video_line_end),
-        .source_valid(video_valid),
-        .source_pixel(video_pixel),
-        .usb_clk(pClk),
-        .scale_2x(committed_scale_2x),
-        .frame_start(capture_frame_start),
-        .frame_scale_2x(capture_scale_2x),
-        .pixel_valid(capture_pixel_valid),
-        .pixel(capture_pixel)
-    );
-    uvc_rgb_to_yuy2 capture_color (
-        .clk(pClk),
-        .reset(capture_reset | capture_frame_start),
-        .pixel_valid(capture_pixel_valid),
-        .pixel(capture_pixel),
-        .byte_valid(capture_byte_valid),
-        .byte_data(capture_byte)
-    );
-    uvc_packetizer capture_packets (
-        .clk(pClk),
-        .reset(capture_reset),
-        .enabled(stream_enabled),
-        .high_bandwidth(uvc_iface_alter == 2),
-        .frame_start(capture_frame_start),
-        .frame_bytes(capture_scale_2x ? 18'd184320 : 18'd46080),
-        .byte_valid(capture_byte_valid),
-        .byte_data(capture_byte),
-        .sof(usb_sof),
-        .txact(video_txact),
-        .txpop(video_txpop),
-        .txdata(video_txdat),
-        .txlength(video_txdat_len),
-        .cork(video_txcork),
-        .pid(video_pid),
-        .overflow(capture_overflow)
+    // Bus sniffer build: the UVC video stream is removed.
+    assign video_txdat = 8'd0;
+    assign video_txdat_len = 12'd0;
+    assign video_txcork = 1'b1;
+    assign video_pid = 4'b0011;
+
+    //==============================================================
+    //======Cartridge bus sniffer on EP3 IN (CDC data). Commands on EP3 OUT.
+    wire        ep3_rx_dval;
+    wire [7:0]  ep3_rx_data;
+    bus_sniffer u_bus_sniffer (
+        .cap_clk     (sniff_clk),
+        .cap_rst     (sniff_rst),
+        .bus_a       (sniff_a),
+        .bus_d_out   (sniff_d_out),
+        .bus_d_in    (sniff_d_in),
+        .bus_clk     (sniff_bus_clk),
+        .bus_cs      (sniff_cs),
+        .bus_rd      (sniff_rd),
+        .bus_wr      (sniff_wr),
+        .bus_dir     (sniff_dir),
+        .usb_clk     (pClk),
+        .usb_rst     (usb_busreset | RESET_IN),
+        .usb_endpt   (endpt_sel),
+        .usb_txact   (usb_txact),
+        .usb_txpop   (usb_txpop),
+        .usb_txpktfin(usb_txpktfin),
+        .usb_txdat   (uart_txdat),
+        .usb_txlen   (uart_txdat_len),
+        .usb_txcork  (uart_txcork),
+        .cmd_val     (ep3_rx_dval),
+        .cmd_data    (ep3_rx_data),
+        .enabled     (sniff_enabled)
     );
 
     // Retain the existing audio SOF edge detector in the USB domain.
@@ -608,8 +585,7 @@ module usbuvcuart_top #(parameter DEFAULT_SCALE_2X=1'b1)(
         end
     end
     assign sof_rise = sof_d0 & ~sof_d1;
-    assign debugs = {capture_overflow, stream_enabled, capture_scale_2x,
-        capture_frame_start, capture_byte_valid, video_txact, usb_sof, video_txpop};
+    assign debugs = {sniff_enabled, uart_txcork, 4'd0, usb_sof, uart_txpop};
     //==============================================================
     //======UART
     wire [15:0] uart_tx_data    ;
@@ -620,11 +596,9 @@ module usbuvcuart_top #(parameter DEFAULT_SCALE_2X=1'b1)(
 
 
     wire uart_cts = 1'b0;
-    wire        ep3_rx_dval;
-    wire [7:0]  ep3_rx_data;
-
-    assign uart_tx_data     = {8'd0,ep3_rx_data};
-    assign uart_tx_data_val = ep3_rx_dval;
+    // Bus sniffer build: EP3 carries sniffer data/commands, not the ESP32 UART.
+    assign uart_tx_data     = 16'd0;
+    assign uart_tx_data_val = 1'b0;
     UART  #(
         .CLK_FREQ     (30'd60000000)  // set system clock frequency in Hz
     )u_UART
@@ -663,22 +637,20 @@ module usbuvcuart_top #(parameter DEFAULT_SCALE_2X=1'b1)(
         ,.i_usb_txact   (uart_txact    )
         ,.i_usb_txpop   (uart_txpop    )
         ,.i_usb_txpktfin(usb_txpktfin )
-        ,.o_usb_txcork  (uart_txcork)
-        ,.o_usb_txlen   (uart_txdat_len )
-        ,.o_usb_txdat   (uart_txdat )
-        //Endpoint 3
-        ,.i_ep3_tx_clk  (pClk             )
-        ,.i_ep3_tx_max  (12'd64           )
-        ,.i_ep3_tx_dval (uart_rx_data_val )
-        ,.i_ep3_tx_data (uart_rx_data[7:0])
+        ,.o_usb_txcork  ()              // EP3 IN comes from bus_sniffer
+        ,.o_usb_txlen   ()
+        ,.o_usb_txdat   ()
+        //Endpoint 3 (OUT only: sniffer commands; IN is bus_sniffer)
         ,.i_ep3_rx_clk  (pClk             )
-        ,.i_ep3_rx_rdy  (!uart_tx_busy    )
+        ,.i_ep3_rx_rdy  (1'b1             )
         ,.o_ep3_rx_dval (ep3_rx_dval      )
         ,.o_ep3_rx_data (ep3_rx_data      )
     );
 
-    assign    E_UART_DTR = s_ctl_sig[0];
-    assign    E_UART_RTS = s_ctl_sig[1];
+    // Bus sniffer build: opening the COM port must not reset the ESP32 or
+    // select its bootloader, so keep both lines at their idle (port closed) level.
+    assign    E_UART_DTR = 1'b0;
+    assign    E_UART_RTS = 1'b0;
 
 endmodule
 

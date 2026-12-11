@@ -62,6 +62,7 @@
         <File path="src/rtl/USB/USBUVCUART/uvc_packetizer.v" type="file.verilog" enable="1"/>
         <File path="src/rtl/USB/USBUVCUART/uvc_control.v" type="file.verilog" enable="1"/>
         <File path="src/rtl/USB/USBUVCUART/usbuvcuart_top.v" type="file.verilog" enable="1"/>
+        <File path="src/rtl/SNIFF/bus_sniffer.v" type="file.verilog" enable="1"/>
         <File path="src/top.v" type="file.verilog" enable="1"/>
         <File path="src/Gameboy_MiSTer/rtl/T80/T80_ALU.vhd" type="file.vhdl" enable="1"/>
         <File path="src/Gameboy_MiSTer/rtl/T80/T80_Pack.vhd" type="file.vhdl" enable="1"/>
