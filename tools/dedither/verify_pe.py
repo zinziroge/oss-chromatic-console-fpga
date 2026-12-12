@@ -93,7 +93,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--keep", help="keep the simulation directory here")
     a = ap.parse_args()
-    deg, enc6, wt = hw.tables()
+    deg, enc6 = hw.tables()
     frames = build_frames()
     work = a.keep or tempfile.mkdtemp()
     os.makedirs(work, exist_ok=True)
@@ -114,7 +114,7 @@ def main():
         print("FAIL: %d output frames, expected %d" % (len(got), len(frames)))
         ok = False
     for (name, K, en), g in zip(frames, got):
-        lin, code = hw.enhance(K, deg, enc6, wt, bool(en), bool(en))
+        lin, code = hw.enhance(K, deg, enc6, bool(en))
         shape_ok = len(g) == 144 and all(len(r) == 160 for r in g)
         if not shape_ok:
             print("FAIL %-16s output shape: %d lines, lengths %s" %

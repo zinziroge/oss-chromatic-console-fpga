@@ -1,13 +1,13 @@
 // ---------------------------------------------------------------------------
-// pixel_enhance: de-dither + MLAA for the Chromatic LCD path.
+// pixel_enhance: checkerboard de-dither for the Chromatic LCD path.
 //
 // Bit-exact model: tools/dedither/hwmodel.py (verified by tools/dedither/
 // verify_pe.py, which runs this RTL in iverilog under GB-like timing).
 //
 // Data flow (per output pixel, all on hClk):
 //   capture line (GB timing) -> [S1 checker centre] -> [S2 confirm]
-//   -> [S3 member/partner] -> [S4 parity+hole fill, S5 blend code]
-//   -> [S6 MLAA flags] -> [S7 MLAA runs + blend] -> linear + 6-bit out
+//   -> [S3 member/partner] -> [S4 parity+hole fill] -> [S5 linear blend]
+//   -> 12-bit linear + 6-bit code out
 //
 // Streaming scheme
 //   * Each finished GB line triggers a "slot": a burst of T ticks, 4 clocks
@@ -15,7 +15,7 @@
 //     After line 143 the scheduler adds ROW_LAG flush slots (in vblank),
 //     spaced like real lines, so every frame is complete before the next
 //     vsync. Output sync signals are regenerated, so the panel and USB paths
-//     simply see a stream that is ROW_LAG (9) lines late (~1 ms).
+//     simply see a stream that is ROW_LAG (4) lines late (~0.4 ms).
 //   * Every plane has a line buffer (pe_bank) that is read for all its lines
 //     at the current column in phases 0-2 and written in phase 3, then the
 //     column is shifted into the consumer's window registers at tick end.
@@ -24,11 +24,10 @@
 //
 // Coordinates during tick tau of slot n (see hwmodel.py for the algorithms):
 //   K  live (n, tau)        S1 -> C  (n-1, tau-2)   S2 -> CF (n-2, tau-4)
-//   S3 -> MP (n-3, tau-6)   S4 -> P  (n-4, tau-8)   S6 -> F  (n-6, tau-11)
-//   S7 -> out (n-9, tau-20), presented one tick later.
+//   S3 -> MP (n-3, tau-6)   S4, S5 -> out (n-4, tau-8)
 // ---------------------------------------------------------------------------
 module pixel_enhance #(
-    parameter T    = 192,          // ticks per slot (>= 160 + 21)
+    parameter T    = 192,          // ticks per slot (>= 160 + 9)
     parameter PER0 = 1824          // default line period in clocks
 )(
     input             clk,
@@ -47,8 +46,7 @@ module pixel_enhance #(
     output reg        out_vsync
 );
     localparam ROWS = 144, COLS = 160;
-    localparam MAXH = 8, MAXV = 3;
-    localparam ROW_LAG = 6 + MAXV;                 // 9
+    localparam ROW_LAG = 4;
 
     // ======================================================= capture ======
     reg  [17:0] capbuf [0:511];
@@ -190,10 +188,7 @@ module pixel_enhance #(
                 & eqk(KW[`KI(2,3) +: 19], s1A) & eqk(KW[`KI(2,1) +: 19], s1A)
                 & eqk(KW[`KI(0,3) +: 19], s1A) & eqk(KW[`KI(0,1) +: 19], s1A);
 
-    wire [1:0] c_hist;
-    pe_bank #(.WD(1), .N(2), .T(T)) u_cbank (
-        .clk(clk), .adv(adv), .busy(busy), .ph(ph), .col(bcol(tau, 2)),
-        .wdata(c_live), .rdata(c_hist));
+    wire [1:0] c_hist;         // previous two lines at column tau-2 (u_bitbank)
 
     // C window: rows n-1-r, columns tau-2-j (r=0..2, j=1..3)
     `define I3(r,j) (((r)*3)+(j)-1)
@@ -211,10 +206,7 @@ module pixel_enhance #(
     // centre (n-2, tau-4) = C(1,2)
     wire cf_live = CW[`I3(1,2)] & (CW[`I3(2,2)] | CW[`I3(0,2)] | CW[`I3(1,3)] | CW[`I3(1,1)]);
 
-    wire [1:0] cf_hist;
-    pe_bank #(.WD(1), .N(2), .T(T)) u_cfbank (
-        .clk(clk), .adv(adv), .busy(busy), .ph(ph), .col(bcol(tau, 4)),
-        .wdata(cf_live), .rdata(cf_hist));
+    wire [1:0] cf_hist;        // previous two lines at column tau-4 (u_bitbank)
 
     // CF window: rows n-2-r, columns tau-4-j
     reg [8:0] CFW;
@@ -248,10 +240,33 @@ module pixel_enhance #(
     end
     wire [18:0] mp_live = {mp_mem, mp_partner};
 
-    wire [2*19-1:0] mp_hist;
-    pe_bank #(.WD(19), .N(2), .T(T)) u_mpbank (
-        .clk(clk), .adv(adv), .busy(busy), .ph(ph), .col(bcol(tau, 6)),
-        .wdata(mp_live), .rdata(mp_hist));
+    // 2 x 18 bit fills one 36-bit wide BSRAM; the member bits are in u_bitbank
+    wire [2*18-1:0] mp_hist;
+    wire [1:0]      mm_hist;
+    pe_hist #(.WD(36), .T(T)) u_mpbank (
+        .clk(clk), .busy(busy), .ph(ph), .rcol(bcol(tau, 6)), .wcol(bcol(tau, 6)),
+        .wdata({mp_hist[17:0], mp_partner}), .rdata(mp_hist));
+
+    // C, CF and member bits share one BSRAM (the GW5A-25 has no LUTRAM). The
+    // word {mm, cf, c} x {2 lines older, 1 line older} is read once, at the
+    // earliest column needed (tau-2, for C), and delayed to tau-4 for CF and
+    // tau-6 for the member bits. It is written back at column tau-6, when the
+    // last of the three new bits is known.
+    wire [5:0] hq;
+    reg  [5:0] hq1, hq2, hq3, hq4;
+    reg  [3:0] cl_d;                              // c_live, 1..4 ticks ago
+    reg  [1:0] cfl_d;                             // cf_live, 1..2 ticks ago
+    always @(posedge clk) if (tick_end) begin
+        {hq4, hq3, hq2, hq1} <= {hq3, hq2, hq1, hq};
+        cl_d  <= {cl_d[2:0], c_live};
+        cfl_d <= {cfl_d[0], cf_live};
+    end
+    assign c_hist  = hq[1:0];
+    assign cf_hist = hq2[3:2];
+    assign mm_hist = hq4[5:4];
+    pe_hist #(.WD(6), .T(T)) u_bitbank (
+        .clk(clk), .busy(busy), .ph(ph), .rcol(bcol(tau, 2)), .wcol(bcol(tau, 6)),
+        .wdata({hq4[4], mp_mem, hq4[2], cfl_d[1], hq4[0], cl_d[3]}), .rdata(hq));
 
     // MP window: rows n-3-r, columns tau-6-j; bit 18 = member (& valid)
     `define MI(r,j) ((((r)*3)+(j)-1)*19)
@@ -261,8 +276,8 @@ module pixel_enhance #(
             for (j = 3; j > 1; j = j - 1)
                 MPW[`MI(r,j) +: 19] <= MPW[`MI(r,j-1) +: 19];
         MPW[`MI(0,1) +: 19] <= mp_live;
-        MPW[`MI(1,1) +: 19] <= {mp_hist[18] & rowv(n, 4) & colv(tau, 6), mp_hist[17:0]};
-        MPW[`MI(2,1) +: 19] <= {mp_hist[37] & rowv(n, 5) & colv(tau, 6), mp_hist[36:19]};
+        MPW[`MI(1,1) +: 19] <= {mm_hist[0] & rowv(n, 4) & colv(tau, 6), mp_hist[17:0]};
+        MPW[`MI(2,1) +: 19] <= {mm_hist[1] & rowv(n, 5) & colv(tau, 6), mp_hist[35:18]};
     end
 
     // ===================================== stage 4: parity + hole fill ====
@@ -324,265 +339,51 @@ module pixel_enhance #(
             has_pair = 1'b0;
     end
 
-    // ================================== stage 5: blend in linear, code ====
-    // channel = phase (0 R, 1 G, 2 B); enc6 port A, result next phase
-    wire [5:0]  s5_a = (ph == 2'd0) ? pa[5:0] : (ph == 2'd1) ? pa[11:6] : pa[17:12];
-    wire [5:0]  s5_b = (ph == 2'd0) ? pb[5:0] : (ph == 2'd1) ? pb[11:6] : pb[17:12];
+    // ======================================== stage 5: linear blend, out ==
+    // channel = phase (0 R, 1 G, 2 B). An unpaired pixel is blended with
+    // itself, which gives its exact linear value. The linear output is not
+    // re-quantised; the 6-bit code (USB, uncorrected LCD) comes from enc6,
+    // whose result arrives one phase later.
+    wire [17:0] qa5 = has_pair ? pa : kq4[17:0];
+    wire [17:0] qb5 = has_pair ? pb : kq4[17:0];
+    wire [5:0]  s5_a = (ph == 2'd0) ? qa5[5:0] : (ph == 2'd1) ? qa5[11:6] : qa5[17:12];
+    wire [5:0]  s5_b = (ph == 2'd0) ? qb5[5:0] : (ph == 2'd1) ? qb5[11:6] : qb5[17:12];
     wire [11:0] s5_la, s5_lb;
     pe_deg64 u_deg_s5a (.a(s5_a), .q(s5_la));
     pe_deg64 u_deg_s5b (.a(s5_b), .q(s5_lb));
     wire [12:0] s5_sum = s5_la + s5_lb;
     wire [11:0] s5_lin = s5_sum[12:1];
 
-    wire [5:0]  enc_qa, enc_qb;
-    reg  [10:0] enc_ab;
-    pe_enc6_rom u_enc6 (.clk(clk), .addr_a(s5_lin[11:1]), .q_a(enc_qa),
-                        .addr_b(enc_ab), .q_b(enc_qb));
-    reg [5:0] s5_r, s5_g;
+    wire [5:0]  enc_q;
+    pe_enc6_rom u_enc6 (.clk(clk), .addr(s5_lin[11:1]), .q(enc_q));
+
+    reg [11:0] lin_r, lin_g, lin_b;
+    reg [5:0]  cod_r, cod_g;
     always @(posedge clk) begin
-        if (busy && ph == 2'd1) s5_r <= enc_qa;
-        if (busy && ph == 2'd2) s5_g <= enc_qa;
-    end
-    // valid during phase 3
-    wire [17:0] p_live  = has_pair ? {enc_qa, s5_g, s5_r} : kq4[17:0];
-    wire        pv_live = kq4[18];
+        if (busy && ph == 2'd0) lin_r <= s5_lin;
+        if (busy && ph == 2'd1) begin lin_g <= s5_lin; cod_r <= enc_q; end
+        if (busy && ph == 2'd2) begin lin_b <= s5_lin; cod_g <= enc_q; end
 
-    wire [6*18-1:0] p_hist;
-    pe_bank #(.WD(18), .N(6), .T(T)) u_pbank (
-        .clk(clk), .adv(adv), .busy(busy), .ph(ph), .col(bcol(tau, 8)),
-        .wdata(p_live), .rdata(p_hist));
-
-    // P window: rows n-4-r (r=0..6), columns tau-8-j (j=1..13)
-    `define PI(r,j) ((((r)*13)+(j)-1)*19)
-    reg [7*13*19-1:0] PW;
-    always @(posedge clk) if (tick_end) begin
-        for (r = 0; r < 7; r = r + 1)
-            for (j = 13; j > 1; j = j - 1)
-                PW[`PI(r,j) +: 19] <= PW[`PI(r,j-1) +: 19];
-        PW[`PI(0,1) +: 19] <= {pv_live, p_live};
-        for (r = 1; r < 7; r = r + 1)
-            PW[`PI(r,1) +: 19] <= {rowv(n, 4 + r) && colv(tau, 8), p_hist[(r-1)*18 +: 18]};
-    end
-
-    // ============================================ stage 6: MLAA flags =====
-    // centre (n-6, tau-11): P at offset (dy, dx) = P(2-dy, 3-dx)
-    `define P6(dy,dx) PW[`PI(2-(dy), 3-(dx)) +: 19]
-    wire [18:0] T6 = `P6(0,0), Bh6 = `P6(1,0), Bv6 = `P6(0,1);
-    wire Eh = en_frame & T6[18] & Bh6[18] & (T6[17:0] != Bh6[17:0]);
-    wire Sh = Eh & eqk(`P6(0,-1), T6) & eqk(`P6(1,-1), Bh6);
-    wire Ev = en_frame & T6[18] & Bv6[18] & (T6[17:0] != Bv6[17:0]);
-    wire Sv = Ev & eqk(`P6(-1,0), T6) & eqk(`P6(-1,1), Bv6);
-    // run ends (chain-checked): 1 = up, 2 = down
-    wire hl_up = eqk(`P6(0,-1), Bh6) & eqk(`P6(-1,-1), T6) & eqk(`P6(0,-2), Bh6) & eqk(`P6(-1,-2), T6);
-    wire hl_dn = eqk(`P6(1,-1), T6) & eqk(`P6(2,-1), Bh6) & eqk(`P6(1,-2), T6) & eqk(`P6(2,-2), Bh6);
-    wire hr_up = eqk(`P6(0,1), Bh6) & eqk(`P6(-1,1), T6) & eqk(`P6(0,2), Bh6) & eqk(`P6(-1,2), T6);
-    wire hr_dn = eqk(`P6(1,1), T6) & eqk(`P6(2,1), Bh6) & eqk(`P6(1,2), T6) & eqk(`P6(2,2), Bh6);
-    wire vu_up = eqk(`P6(-1,0), Bv6) & eqk(`P6(-1,-1), T6) & eqk(`P6(-2,0), Bv6) & eqk(`P6(-2,-1), T6);
-    wire vu_dn = eqk(`P6(-1,1), T6) & eqk(`P6(-1,2), Bv6) & eqk(`P6(-2,1), T6) & eqk(`P6(-2,2), Bv6);
-    wire vd_up = eqk(`P6(1,0), Bv6) & eqk(`P6(1,-1), T6) & eqk(`P6(2,0), Bv6) & eqk(`P6(2,-1), T6);
-    wire vd_dn = eqk(`P6(1,1), T6) & eqk(`P6(1,2), Bv6) & eqk(`P6(2,1), T6) & eqk(`P6(2,2), Bv6);
-    wire [1:0] Lh = Eh ? (hl_up ? 2'd1 : hl_dn ? 2'd2 : 2'd0) : 2'd0;
-    wire [1:0] Rh = Eh ? (hr_up ? 2'd1 : hr_dn ? 2'd2 : 2'd0) : 2'd0;
-    wire [1:0] Uv = Ev ? (vu_up ? 2'd1 : vu_dn ? 2'd2 : 2'd0) : 2'd0;
-    wire [1:0] Dv = Ev ? (vd_up ? 2'd1 : vd_dn ? 2'd2 : 2'd0) : 2'd0;
-    wire thin_v = T6[18] & ~eqk(`P6(-1,0), T6) & ~eqk(`P6(1,0), T6);
-    wire thin_h = T6[18] & ~eqk(`P6(0,-1), T6) & ~eqk(`P6(0,1), T6);
-    // flag word: [0]Eh [1]Sh [3:2]Lh [5:4]Rh [6]Ev [7]Sv [9:8]Uv [11:10]Dv
-    //            [12]thin_v [13]thin_h
-    wire [13:0] f_live = {thin_h, thin_v, Dv, Uv, Sv, Ev, Rh, Lh, Sh, Eh};
-
-    wire [5*14-1:0] f_hist;
-    pe_bank #(.WD(14), .N(5), .T(T)) u_fbank (
-        .clk(clk), .adv(adv), .busy(busy), .ph(ph), .col(bcol(tau, 11)),
-        .wdata(f_live), .rdata(f_hist));
-
-    // F window: rows n-6-r (r=0..5), columns tau-11-j (j=1..16); off-screen
-    // cells are zero (no edges, no runs).
-    `define FI(r,j) ((((r)*16)+(j)-1)*14)
-    reg [6*16*14-1:0] FW;
-    always @(posedge clk) if (tick_end) begin
-        for (r = 0; r < 6; r = r + 1)
-            for (j = 16; j > 1; j = j - 1)
-                FW[`FI(r,j) +: 14] <= FW[`FI(r,j-1) +: 14];
-        FW[`FI(0,1) +: 14] <= (rowv(n, 6) && colv(tau, 11)) ? f_live : 14'd0;
-        for (r = 1; r < 6; r = r + 1)
-            FW[`FI(r,1) +: 14] <= (rowv(n, 6 + r) && colv(tau, 11)) ? f_hist[(r-1)*14 +: 14] : 14'd0;
-    end
-
-    // power-up state (FPGA registers start at 0; keeps simulation X-free)
-    initial begin
-        KW = 0; CW = 0; CFW = 0; MPW = 0; PW = 0; FW = 0; kq = 0;
-    end
-
-    // ============================================ stage 7: MLAA blend =====
-    // pixel (y, x) = (n-9, tau-20): flag row y is r=3, column x is j=9.
-    // Horizontal run selection on one flag row (16 words, j=1..16; column
-    // x+d is j=9-d). Returns {take, L[3:0], pos[2:0], z}.
-    function [8:0] hsel(input [16*14-1:0] row, input [1:0] kind);
-        integer qq;
-        reg [4:0] i, jx, L;
-        reg       stop;
-        reg [1:0] le, re;
-        begin
-            hsel = 9'd0;
-            if (row[(9-1)*14 + 0]) begin
-                i = 0; stop = 0;
-                for (qq = 0; qq < MAXH; qq = qq + 1)
-                    if (!stop && row[(9+qq-1)*14 + 1]) i = i + 1; else stop = 1;
-                jx = 0; stop = 0;
-                for (qq = 1; qq <= MAXH; qq = qq + 1)
-                    if (!stop && row[(9-qq-1)*14 + 1]) jx = jx + 1; else stop = 1;
-                L = i + jx + 1;
-                if (i < MAXH && jx < MAXH && L <= MAXH && L >= 2) begin
-                    le = row[(9+i-1)*14 + 2 +: 2];
-                    re = row[(9-jx-1)*14 + 4 +: 2];
-                    if (!(le == 2'd0 && re == 2'd0) && le != re) begin
-                        if (le == kind)
-                            hsel = {1'b1, L[3:0], i[2:0], (le != 0) && (re != 0)};
-                        else if (re == kind)
-                            hsel = {1'b1, L[3:0], L[2:0] - 3'd1 - i[2:0], (le != 0) && (re != 0)};
-                    end
-                end
-            end
-        end
-    endfunction
-
-    // Vertical run selection on one flag column (6 words, r=0..5; row y+d
-    // is r=3-d).
-    function [8:0] vsel(input [6*14-1:0] cl, input [1:0] kind);
-        integer qq;
-        reg [4:0] i, jx, L;
-        reg       stop;
-        reg [1:0] le, re;
-        begin
-            vsel = 9'd0;
-            if (cl[3*14 + 6]) begin
-                i = 0; stop = 0;
-                for (qq = 0; qq < MAXV; qq = qq + 1)
-                    if (!stop && cl[(3+qq)*14 + 7]) i = i + 1; else stop = 1;
-                jx = 0; stop = 0;
-                for (qq = 1; qq <= MAXV; qq = qq + 1)
-                    if (!stop && cl[(3-qq)*14 + 7]) jx = jx + 1; else stop = 1;
-                L = i + jx + 1;
-                if (i < MAXV && jx < MAXV && L <= MAXV && L >= 2) begin
-                    le = cl[(3+i)*14 + 8 +: 2];
-                    re = cl[(3-jx)*14 + 10 +: 2];
-                    if (!(le == 2'd0 && re == 2'd0) && le != re) begin
-                        if (le == kind)
-                            vsel = {1'b1, L[3:0], i[2:0], (le != 0) && (re != 0)};
-                        else if (re == kind)
-                            vsel = {1'b1, L[3:0], L[2:0] - 3'd1 - i[2:0], (le != 0) && (re != 0)};
-                    end
-                end
-            end
-        end
-    endfunction
-
-    wire [16*14-1:0] frow3 = FW[`FI(3,1) +: 16*14];
-    wire [16*14-1:0] frow4 = FW[`FI(4,1) +: 16*14];
-    reg  [6*14-1:0]  fcol9, fcol10;
-    always @* begin
-        for (r = 0; r < 6; r = r + 1) begin
-            fcol9 [r*14 +: 14] = FW[`FI(r,9)  +: 14];
-            fcol10[r*14 +: 14] = FW[`FI(r,10) +: 14];
-        end
-    end
-    wire [8:0] sel_dn = hsel(frow3, 2'd1);    // boundary below: pixel is top
-    wire [8:0] sel_up = hsel(frow4, 2'd2);    // boundary above: pixel is bottom
-    wire [8:0] sel_rt = vsel(fcol9, 2'd1);    // boundary right: pixel is left
-    wire [8:0] sel_lt = vsel(fcol10, 2'd2);   // boundary left: pixel is right
-    wire [6:0] wr_dn, wr_up, wr_rt, wr_lt;
-    pe_wt u_wt_dn (.L(sel_dn[7:4]), .pos(sel_dn[3:1]), .z(sel_dn[0]), .w(wr_dn));
-    pe_wt u_wt_up (.L(sel_up[7:4]), .pos(sel_up[3:1]), .z(sel_up[0]), .w(wr_up));
-    pe_wt u_wt_rt (.L(sel_rt[7:4]), .pos(sel_rt[3:1]), .z(sel_rt[0]), .w(wr_rt));
-    pe_wt u_wt_lt (.L(sel_lt[7:4]), .pos(sel_lt[3:1]), .z(sel_lt[0]), .w(wr_lt));
-
-    wire       thv = FW[`FI(3,9) + 12];
-    wire       thh = FW[`FI(3,9) + 13];
-    wire [6:0] w_dn = (sel_dn[8] && !thv) ? wr_dn : 7'd0;
-    wire [6:0] w_up = (sel_up[8] && !thv) ? wr_up : 7'd0;
-    wire [6:0] w_rt = (sel_rt[8] && !thh) ? wr_rt : 7'd0;
-    wire [6:0] w_lt = (sel_lt[8] && !thh) ? wr_lt : 7'd0;
-    wire [8:0] wtot = w_dn + w_up + w_rt + w_lt;
-    wire       half = wtot > 9'd128;
-    wire [6:0] w0 = half ? w_dn >> 1 : w_dn;
-    wire [6:0] w1 = half ? w_up >> 1 : w_up;
-    wire [6:0] w2 = half ? w_rt >> 1 : w_rt;
-    wire [6:0] w3 = half ? w_lt >> 1 : w_lt;
-
-    // P cross: centre P(5,12), below P(4,12), above P(6,12),
-    //          right P(5,11), left P(5,13)
-    wire [17:0] pc7 = PW[`PI(5,12) +: 18];
-    wire [17:0] pn0 = PW[`PI(4,12) +: 18];
-    wire [17:0] pn1 = PW[`PI(6,12) +: 18];
-    wire [17:0] pn2 = PW[`PI(5,11) +: 18];
-    wire [17:0] pn3 = PW[`PI(5,13) +: 18];
-    wire        pix_valid = rowv(n, 9) && colv(tau, 20);
-
-    function [5:0] chs(input [17:0] p, input [1:0] c);
-        chs = (c == 2'd0) ? p[5:0] : (c == 2'd1) ? p[11:6] : p[17:12];
-    endfunction
-    wire [11:0] dc, d0, d1, d2, d3;
-    pe_deg64 u_deg7c (.a(chs(pc7, ph)), .q(dc));
-    pe_deg64 u_deg70 (.a(chs(pn0, ph)), .q(d0));
-    pe_deg64 u_deg71 (.a(chs(pn1, ph)), .q(d1));
-    pe_deg64 u_deg72 (.a(chs(pn2, ph)), .q(d2));
-    pe_deg64 u_deg73 (.a(chs(pn3, ph)), .q(d3));
-
-    wire signed [13:0] sc  = {2'b00, dc};
-    wire signed [22:0] acc = (sc <<< 7)
-        + $signed({1'b0, w0}) * ($signed({2'b00, d0}) - sc)
-        + $signed({1'b0, w1}) * ($signed({2'b00, d1}) - sc)
-        + $signed({1'b0, w2}) * ($signed({2'b00, d2}) - sc)
-        + $signed({1'b0, w3}) * ($signed({2'b00, d3}) - sc);
-    wire signed [22:0] accs = acc >>> 7;
-    wire [11:0] lin7 = (accs < 0) ? 12'd0 : (accs > 23'sd4095) ? 12'd4095 : accs[11:0];
-
-    reg [11:0] l7r, l7g, l7b;
-    reg [5:0]  c7r;
-    always @(posedge clk) begin
-        if (busy && ph == 2'd0) l7r <= lin7;
-        if (busy && ph == 2'd1) l7g <= lin7;
-        if (busy && ph == 2'd2) l7b <= lin7;
-        if (busy && ph == 2'd2) c7r <= enc_qb;
-    end
-    always @* begin
-        enc_ab = l7r[11:1];
-        if (ph == 2'd2) enc_ab = l7g[11:1];
-        if (ph == 2'd3) enc_ab = l7b[11:1];
-    end
-
-    // output: stage at the end of the tick, finish one clock later (enc B)
-    reg        st_v, st_wz, st_pend;
-    reg [17:0] st_p;
-    reg [35:0] st_lin;
-    reg [5:0]  st_cr, st_cg;
-    always @(posedge clk) begin
-        out_valid <= 1'b0;
-        st_pend   <= 1'b0;
+        out_valid <= tick_end & kq4[18];
         if (tick_end) begin
-            st_v    <= pix_valid;
-            st_wz   <= (w0 | w1 | w2 | w3) == 7'd0;
-            st_p    <= pc7;
-            st_lin  <= {l7b, l7g, l7r};
-            st_cr   <= c7r;
-            st_cg   <= enc_qb;          // G result is on port B in phase 3
-            st_pend <= 1'b1;
-        end
-        if (st_pend) begin
-            out_valid <= st_v;
-            out_lin   <= st_lin;
-            out_pixel <= st_wz ? st_p : {enc_qb, st_cg, st_cr};
+            out_lin   <= {lin_b, lin_g, lin_r};
+            out_pixel <= has_pair ? {enc_q, cod_g, cod_r} : kq4[17:0];
         end
         out_hsync <= busy && (n >= ROW_LAG) && (n < ROWS + ROW_LAG);
         out_vsync <= busy && (n == ROW_LAG);
     end
+
+    // power-up state (FPGA registers start at 0; keeps simulation X-free)
+    initial begin
+        KW = 0; CW = 0; CFW = 0; MPW = 0; kq = 0;
+        hq1 = 0; hq2 = 0; hq3 = 0; hq4 = 0; cl_d = 0; cfl_d = 0;
+    end
 endmodule
 
 // ---------------------------------------------------------------------------
-// Line buffer bank: N lines of T entries. Every tick (4 clocks) it reads
-// all N lines at column `col` (2 per clock in phases 0-2: k=1,2 / 3,4 / 5,6)
-// and writes `wdata` to the current line in phase 3. rdata[k-1] holds the
+// Line buffer bank: N (<= 5) lines of 192 entries. Every tick (4 clocks) it
+// reads all N lines at column `col` (2 per clock in phases 0-2: k=1,2 / 3,4 /
+// 5) and writes `wdata` to the current line in phase 3. rdata[k-1] holds the
 // row k lines older than the one being written; valid during phase 3.
 // ---------------------------------------------------------------------------
 module pe_bank #(
@@ -598,32 +399,40 @@ module pe_bank #(
     input      [WD-1:0] wdata,
     output     [N*WD-1:0] rdata
 );
-    localparam AW = (N * T > 1024) ? 11 : (N * T > 512) ? 10 : 9;
+    localparam AW = (N * T > 512) ? 10 : 9;
     reg [WD-1:0] mem [0:N*T-1];
     reg [3:0]    wl = 0;
     integer mi;
     initial for (mi = 0; mi < N*T; mi = mi + 1) mem[mi] = 0;
     always @(posedge clk) if (adv) wl <= (wl == N - 1) ? 4'd0 : wl + 1'b1;
 
-    // line holding the row kk lines older than the one being written
-    function [AW-1:0] line_addr(input [3:0] w, input [8:0] c, input integer kk);
-        integer l;
+    // line holding the row kk lines older than the one being written (kk > N
+    // is never used; it is clamped). 192 = 128 + 64, so no multiplier.
+    function [AW-1:0] line_addr(input [3:0] w, input [8:0] c, input [2:0] kk);
+        reg [3:0]  l;
+        reg [10:0] base;
         begin
-            l = (w + 8 * N - kk) % N;
-            line_addr = l * T + (c == 9'h1FF ? 0 : c);
+            l = (kk >= N) ? w : (w >= kk) ? w - kk : w + N - kk;
+            base = {l, 7'd0} + {l, 6'd0};
+            line_addr = base + (c == 9'h1FF ? 9'd0 : c);
         end
     endfunction
 
-    wire [AW-1:0] addr_a = line_addr(wl, col, ph == 2'd0 ? 1 : ph == 2'd1 ? 3 : 5);
-    wire [AW-1:0] addr_b = (ph == 2'd3) ? line_addr(wl, col, 0)
-                         : line_addr(wl, col, ph == 2'd0 ? 2 : ph == 2'd1 ? 4 : 6);
+    wire [AW-1:0] addr_a = line_addr(wl, col, ph == 2'd0 ? 3'd1 : ph == 2'd1 ? 3'd3 : 3'd5);
+    wire [AW-1:0] addr_b = line_addr(wl, col, ph == 2'd0 ? 3'd2 : ph == 2'd1 ? 3'd4 : 3'd0);
     wire          we_b   = busy && ph == 2'd3 && col != 9'h1FF;
 
     reg [WD-1:0] qa, qb;
     always @(posedge clk) qa <= mem[addr_a];
+    // Port B: write-first ("normal" mode). GW5A BSRAM has no read-before-write.
+    // qb after a phase-3 write is never used: rdata is taken at phase 3, from
+    // the phase-2 reads, and the phase-0 read replaces qb before phase 1.
     always @(posedge clk) begin
-        if (we_b) mem[addr_b] <= wdata;
-        qb <= mem[addr_b];
+        if (we_b) begin
+            mem[addr_b] <= wdata;
+            qb <= wdata;
+        end else
+            qb <= mem[addr_b];
     end
 
     reg [WD-1:0] r1, r2, r3, r4;
@@ -631,6 +440,35 @@ module pe_bank #(
         if (ph == 2'd1) begin r1 <= qa; r2 <= qb; end
         if (ph == 2'd2) begin r3 <= qa; r4 <= qb; end
     end
-    wire [6*WD-1:0] all = {qb, qa, r4, r3, r2, r1};
+    wire [5*WD-1:0] all = {qa, r4, r3, r2, r1};
     assign rdata = all[N*WD-1:0];
+endmodule
+
+// ---------------------------------------------------------------------------
+// Per-column history word: one read (phase 0, rdata valid from phase 1) and
+// one write (phase 3) per tick. The word holds the last lines side by side,
+// so the caller shifts them along when writing back.
+// ---------------------------------------------------------------------------
+module pe_hist #(
+    parameter WD = 6,
+    parameter T  = 192
+)(
+    input               clk,
+    input               busy,
+    input      [1:0]    ph,
+    input      [8:0]    rcol,
+    input      [8:0]    wcol,      // 0x1FF = off the line: no write
+    input      [WD-1:0] wdata,
+    output reg [WD-1:0] rdata
+);
+    reg [WD-1:0] mem [0:T-1] /* synthesis syn_ramstyle = "block_ram" */;
+    integer i;
+    initial begin
+        rdata = 0;
+        for (i = 0; i < T; i = i + 1) mem[i] = 0;
+    end
+    wire       we = busy && ph == 2'd3 && wcol != 9'h1FF;
+    wire [7:0] ra = (rcol == 9'h1FF) ? 8'd0 : rcol[7:0];
+    always @(posedge clk) if (we) mem[wcol[7:0]] <= wdata;
+    always @(posedge clk) if (ph == 2'd0) rdata <= mem[ra];
 endmodule

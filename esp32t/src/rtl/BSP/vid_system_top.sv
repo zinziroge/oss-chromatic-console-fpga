@@ -395,9 +395,9 @@ module vid_system_top #(parameter ISSIMU=0)
     wire [17:0] pselMixed = overlayCrush ? {2'd0,psel_r[17:14],2'd0,psel_r[11:8],2'd0,psel_r[5:2]} :
                             overlayActive ? overlayColor : psel_r;
 
-    // De-dither + MLAA (tools/dedither). Enabled together with the LCD
+    // De-dither (tools/dedither). Enabled together with the LCD
     // colour correction; when off it passes pixels through unchanged.
-    // Its output is 9 GB lines later than the core, with regenerated sync.
+    // Its output is 4 GB lines later than the core, with regenerated sync.
     wire        peValid, peHsync, peVsync;
     wire [17:0] pePixel;
     wire [35:0] peLin;
@@ -526,9 +526,13 @@ module color_correction(
         .rgb_out   (lutPixel)
     );
 
-    reg [LAT-1:0] dValid, dHsync, dVsync, dLut;
-    reg [17:0]    dRaw [0:LAT-1];
-    reg [17:0]    dUVC [0:LAT-1];
+    // keep these short delays out of BSRAM
+    reg [LAT-1:0] dValid /* synthesis syn_srlstyle = "registers" */;
+    reg [LAT-1:0] dHsync /* synthesis syn_srlstyle = "registers" */;
+    reg [LAT-1:0] dVsync /* synthesis syn_srlstyle = "registers" */;
+    reg [LAT-1:0] dLut /* synthesis syn_srlstyle = "registers" */;
+    reg [17:0]    dRaw [0:LAT-1] /* synthesis syn_srlstyle = "registers" */;
+    reg [17:0]    dUVC [0:LAT-1] /* synthesis syn_srlstyle = "registers" */;
     integer k;
     always@(posedge hClk)
     begin

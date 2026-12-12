@@ -69,73 +69,8 @@ module pe_deg64 (input [5:0] a, output reg [11:0] q);
     endcase
 endmodule
 
-// MLAA ramp weights (1/128): L = run length, pos = index from the end
-module pe_wt (input [3:0] L, input [2:0] pos, input z, output reg [6:0] w);
-    always @* begin
-        w = 7'd0;
-        case ({L, pos, z})
-            {4'd2, 3'd0, 1'b0}: w = 7'd48;
-            {4'd2, 3'd0, 1'b1}: w = 7'd32;
-            {4'd2, 3'd1, 1'b0}: w = 7'd16;
-            {4'd3, 3'd0, 1'b0}: w = 7'd53;
-            {4'd3, 3'd0, 1'b1}: w = 7'd43;
-            {4'd3, 3'd1, 1'b0}: w = 7'd32;
-            {4'd3, 3'd1, 1'b1}: w = 7'd5;
-            {4'd3, 3'd2, 1'b0}: w = 7'd11;
-            {4'd4, 3'd0, 1'b0}: w = 7'd56;
-            {4'd4, 3'd0, 1'b1}: w = 7'd48;
-            {4'd4, 3'd1, 1'b0}: w = 7'd40;
-            {4'd4, 3'd1, 1'b1}: w = 7'd16;
-            {4'd4, 3'd2, 1'b0}: w = 7'd24;
-            {4'd4, 3'd3, 1'b0}: w = 7'd8;
-            {4'd5, 3'd0, 1'b0}: w = 7'd58;
-            {4'd5, 3'd0, 1'b1}: w = 7'd51;
-            {4'd5, 3'd1, 1'b0}: w = 7'd45;
-            {4'd5, 3'd1, 1'b1}: w = 7'd26;
-            {4'd5, 3'd2, 1'b0}: w = 7'd32;
-            {4'd5, 3'd2, 1'b1}: w = 7'd3;
-            {4'd5, 3'd3, 1'b0}: w = 7'd19;
-            {4'd5, 3'd4, 1'b0}: w = 7'd6;
-            {4'd6, 3'd0, 1'b0}: w = 7'd59;
-            {4'd6, 3'd0, 1'b1}: w = 7'd53;
-            {4'd6, 3'd1, 1'b0}: w = 7'd48;
-            {4'd6, 3'd1, 1'b1}: w = 7'd32;
-            {4'd6, 3'd2, 1'b0}: w = 7'd37;
-            {4'd6, 3'd2, 1'b1}: w = 7'd11;
-            {4'd6, 3'd3, 1'b0}: w = 7'd27;
-            {4'd6, 3'd4, 1'b0}: w = 7'd16;
-            {4'd6, 3'd5, 1'b0}: w = 7'd5;
-            {4'd7, 3'd0, 1'b0}: w = 7'd59;
-            {4'd7, 3'd0, 1'b1}: w = 7'd55;
-            {4'd7, 3'd1, 1'b0}: w = 7'd50;
-            {4'd7, 3'd1, 1'b1}: w = 7'd37;
-            {4'd7, 3'd2, 1'b0}: w = 7'd41;
-            {4'd7, 3'd2, 1'b1}: w = 7'd18;
-            {4'd7, 3'd3, 1'b0}: w = 7'd32;
-            {4'd7, 3'd3, 1'b1}: w = 7'd2;
-            {4'd7, 3'd4, 1'b0}: w = 7'd23;
-            {4'd7, 3'd5, 1'b0}: w = 7'd14;
-            {4'd7, 3'd6, 1'b0}: w = 7'd5;
-            {4'd8, 3'd0, 1'b0}: w = 7'd60;
-            {4'd8, 3'd0, 1'b1}: w = 7'd56;
-            {4'd8, 3'd1, 1'b0}: w = 7'd52;
-            {4'd8, 3'd1, 1'b1}: w = 7'd40;
-            {4'd8, 3'd2, 1'b0}: w = 7'd44;
-            {4'd8, 3'd2, 1'b1}: w = 7'd24;
-            {4'd8, 3'd3, 1'b0}: w = 7'd36;
-            {4'd8, 3'd3, 1'b1}: w = 7'd8;
-            {4'd8, 3'd4, 1'b0}: w = 7'd28;
-            {4'd8, 3'd5, 1'b0}: w = 7'd20;
-            {4'd8, 3'd6, 1'b0}: w = 7'd12;
-            {4'd8, 3'd7, 1'b0}: w = 7'd4;
-            default: w = 7'd0;
-        endcase
-    end
-endmodule
-
-// linear (index = lin >> 1) -> nearest 6-bit code; dual-port ROM
-module pe_enc6_rom (input clk, input [10:0] addr_a, output reg [5:0] q_a,
-                    input [10:0] addr_b, output reg [5:0] q_b);
+// linear (index = lin >> 1) -> nearest 6-bit code
+module pe_enc6_rom (input clk, input [10:0] addr, output reg [5:0] q);
     reg [5:0] mem [0:2047] /* synthesis syn_romstyle = "block_rom" */;
     initial begin
         mem[0] = 6'd2;
@@ -2187,6 +2122,5 @@ module pe_enc6_rom (input clk, input [10:0] addr_a, output reg [5:0] q_a,
         mem[2046] = 6'd62;
         mem[2047] = 6'd62;
     end
-    always @(posedge clk) q_a <= mem[addr_a];
-    always @(posedge clk) q_b <= mem[addr_b];
+    always @(posedge clk) q <= mem[addr];
 endmodule

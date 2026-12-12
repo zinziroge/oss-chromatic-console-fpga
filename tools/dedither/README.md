@@ -41,7 +41,7 @@ python3 tools/dedither/mlaa.py tools/dedither/preview [--image shot.png ...]
 
 # Hardware (pixel_enhance)
 
-`esp32t/src/rtl/BSP/pixel_enhance.v` runs de-dither and careful MLAA in the FPGA, between the frame blend (`psel`) and the color LUT:
+`esp32t/src/rtl/BSP/pixel_enhance.v` runs the checkerboard de-dither in the FPGA, between the frame blend (`psel`) and the color LUT:
 
 ```
 GB core -> psel (frame blend) -> OSD overlay -> pixel_enhance -> gbc_color_lut -> ST7785 panel
@@ -49,29 +49,40 @@ GB core -> psel (frame blend) -> OSD overlay -> pixel_enhance -> gbc_color_lut -
 
 - `hwmodel.py` is the bit-exact Python model of the RTL. Its stages follow the RTL one to one. Running it writes `preview/hwmodel_*.png`.
 - The enhancer is switched on and off with the LCD color-correction menu item, the same bit as the color LUT. When it is off, pixels pass through unchanged (with the same delay).
-- Output is delayed by 9 GB lines (about 1 ms). The sync signals are regenerated with the same delay, so the panel timing just shifts by 9 lines. The last 9 lines are flushed during vblank.
+- Output is delayed by 4 GB lines (about 0.4 ms). The sync signals are regenerated with the same delay, so the panel timing just shifts by 4 lines. The last 4 lines are flushed during vblank.
 - Blending is done in linear light. The pixel goes to the color LUT as a linear value, so blended colors are not rounded to RGB666 before the LUT.
 - Differences from the prototype:
   - Stripe dither is not detected; only the checker type is.
-  - MLAA runs are capped at 8 pixels horizontally and 3 rows vertically.
+  - MLAA is not included. A version with it (commit c1e52e9) used 98% of the logic and all 56 BSRAM blocks, and did not route.
 - The OSD (menu, battery, timer) now passes through the enhancer and the color LUT, so its colors are color-corrected too.
 
 ## Verification
 
 ```sh
-python3 tools/dedither/verify_pe.py           # RTL vs hwmodel, 7 frames, ~2.5 min
-python3 tools/dedither/verify_integration.py  # pixel_enhance -> color_correction -> panel master, ~2 min
+python3 tools/dedither/verify_pe.py           # RTL vs hwmodel, 7 frames
+python3 tools/dedither/verify_integration.py  # pixel_enhance -> color_correction -> panel master
 ```
 
 - `verify_pe.py` drives GB-like timing with random stalls and compares every output pixel with `hwmodel.py`. All 7 frames (scenes, random, noise, disabled) are bit-exact.
 - `verify_integration.py` checks the pixel the panel master actually reads out for each panel position, against `hwmodel` + the LUT. All checked frames match. The first frame after power-up is not checked: until its first vsync the stock panel scan free-runs, so that frame is read out of phase (as in the stock design).
-- Requires iverilog. Neither test has been run on Gowin EDA or on hardware.
+- Requires iverilog and numpy. The design has not been tested on hardware yet.
 
-## Resources (yosys `synth_gowin -family gw5a` estimate)
+## Resources (Gowin EDA V1.9.12.04, after place and route)
 
-| block | LUT4 | ALU | FF | BSRAM |
-|---|---|---|---|---|
-| pixel_enhance | ~7.7k | 765 | ~3.1k | 12 per yosys, ~7 with 1024x18 packing |
-| gbc_color_lut | ~0.9k | 218 | ~150 | 2 |
+| | stock v18.14 | with de-dither + color LUT |
+|---|---|---|
+| Logic | 16,234 (71%) | 18,073 (79%) |
+| Register | 8,525 (37%) | 10,046 (43%) |
+| CLS | 88% | 90% |
+| BSRAM | 44 / 56 | 52 / 56 |
+| DSP | 11.5 / 28 | 15 / 28 |
+| hclk Fmax (needs 16.777 MHz) | 22.9 MHz | 22.0 MHz |
 
-GW5A-25 has 23,040 LUT4/FF and 56 BSRAM blocks. The stock design's usage is not in the repo; a rough count of its memories gives about 45 BSRAM blocks. This is only an estimate. The real answer is the Gowin EDA resource report.
+Both builds route and meet timing on every clock.
+
+Notes for changing the RTL:
+
+- Routing is the limit. A variant at 85% logic / 95% CLS failed to route.
+- The GW5A-25 has no LUTRAM: `syn_ramstyle = "distributed_ram"` silently becomes registers plus a large mux. Pack small buffers into a shared BSRAM instead.
+- GW5A dual-port BSRAM does not support read-before-write.
+- Short delay lines may be turned into BSRAM; `syn_srlstyle = "registers"` prevents it.

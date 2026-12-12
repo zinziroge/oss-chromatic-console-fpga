@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """End-to-end check: pixel_enhance -> color_correction -> ST7785 panel master.
-Compares what the panel master reads out (after the 9-line delay and its ring
+Compares what the panel master reads out (after the 4-line delay and its ring
 buffer) with hwmodel + colour LUT model, for frames with the feature on/off.
 """
 import os
@@ -21,7 +21,7 @@ from verify_pe import rand_frame, RTL  # noqa: E402
 
 
 def main():
-    deg, enc6, wt = hw.tables()
+    deg, enc6 = hw.tables()
     lt = lut.build_tables(lut.PRESETS["balanced"])
     # frame 0 only warms up the panel master: before its first vsync the
     # stock panel scan free-runs, so the first frame is read out of phase.
@@ -59,7 +59,7 @@ def main():
     for i, (name, K, en) in enumerate(frames):
         if i == 0:
             continue
-        lin, code = hw.enhance(K, deg, enc6, wt, bool(en), bool(en))
+        lin, code = hw.enhance(K, deg, enc6, bool(en))
         if en:
             o = lut.apply_lin(lin, lt)
             exp = o[..., 0] | (o[..., 1] << 6) | (o[..., 2] << 12)

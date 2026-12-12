@@ -7,7 +7,7 @@ LCDパネル出力の「色補正」を、プリセットから生成するLUT�
 ```
 コア出力 RGB555 ─(フレームブレンド)→ 6bit/ch (0..62) ─(OSD合成)→ pixel_enhance
   → [1] degamma ROM   64×12bit   各chをリニア光 0..4095 へ（pixel_enhance 内）
-        ディザ解除 / MLAA のブレンドもこのリニア値のまま行う
+        ディザ解除のブレンドもこのリニア値のまま行う
   → [2] 3×3 行列      Q3.10      彩度・LCD風の色混ざり・ホワイトバランス・明るさ
   → [3] >>>10, clamp  0..4095
   → [4] encode ROM    4096×6bit  パネル(ST7785, RGB666)のコード値へ（R/G/Bで1個を共有）
@@ -20,7 +20,7 @@ LCDパネル出力の「色補正」を、プリセットから生成するLUT�
 - USBキャプチャ(UVC)側の色補正は変更していません
 - OSD/バッテリー/タイマーのオーバーレイは pixel_enhance の手前で合成するので、遅延は自動的に揃います
   （そのぶん OSD の色も色補正されます）
-- ディザ解除・MLAA（`pixel_enhance.v`）については `tools/dedither/README.md` の
+- ディザ解除（`pixel_enhance.v`）については `tools/dedither/README.md` の
   「Hardware (pixel_enhance)」を参照してください
 
 ## 使い方
@@ -50,7 +50,7 @@ PCモニタとChromaticのパネルではガンマや色域が違うため、最
 
 ## ビルド上の注意（未検証の点）
 
-- Gowin EDAでの合成と実機での動作は未確認です。iverilogでのシミュレーションのみ通しています。
+- Gowin EDA V1.9.12.04 で配置配線とタイミングが通ることを確認済みです。実機での動作は未確認です。
 - `evt1_x2.gprj` に `gbc_color_lut.v` を追加済みです。
 - encode ROM（4096×6）は R/G/B で1個を時分割で共有し、BSRAM 推論を想定しています（`syn_romstyle = "block_rom"`、2ブロック程度）。
   そのため入力の valid は4クロック以上の間隔が必要です（GBのドットは4クロック間隔）。
